@@ -1,0 +1,30 @@
+{
+  "description": "Curated seed list of 2000s pop-punk bands. Metadata only — no lyrics are stored here. The corpus-build flow fetches short lyric lines at runtime from lyrics APIs. Add or remove entries freely; 'seedTracks' is an optional hint list to prioritize when fetching.",
+  "bands": [
+    { "name": "Blink-182", "seedTracks": [] },
+    { "name": "Sum 41", "seedTracks": [] },
+    { "name": "Green Day", "seedTracks": [] },
+    { "name": "Fall Out Boy", "seedTracks": [] },
+    { "name": "My Chemical Romance", "seedTracks": [] },
+    { "name": "Paramore", "seedTracks": [] },
+    { "name": "All Time Low", "seedTracks": [] },
+    { "name": "New Found Glory", "seedTracks": [] },
+    { "name": "Simple Plan", "seedTracks": [] },
+    { "name": "Good Charlotte", "seedTracks": [] },
+    { "name": "Yellowcard", "seedTracks": [] },
+    { "name": "The All-American Rejects", "seedTracks": [] },
+    { "name": "Jimmy Eat World", "seedTracks": [] },
+    { "name": "Bowling for Soup", "seedTracks": [] },
+    { "name": "Panic! at the Disco", "seedTracks": [] },
+    { "name": "The Starting Line", "seedTracks": [] },
+    { "name": "Motion City Soundtrack", "seedTracks": [] },
+    { "name": "Relient K", "seedTracks": [] },
+    { "name": "The Ataris", "seedTracks": [] },
+    { "name": "Boys Like Girls", "seedTracks": [] },
+    { "name": "Mayday Parade", "seedTracks": [] },
+    { "name": "We the Kings", "seedTracks": [] },
+    { "name": "Cartel", "seedTracks": [] },
+    { "name": "The Academy Is...", "seedTracks": [] },
+    { "name": "Cobra Starship", "seedTracks": [] }
+  ]
+}

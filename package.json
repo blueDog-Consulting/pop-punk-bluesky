@@ -1,0 +1,24 @@
+{
+  "name": "pop-punk-bluesky",
+  "version": "0.1.0",
+  "description": "A Bluesky bot on Cloudflare Workers that replies with contextually-fitting 2000s pop-punk lyric snippets and posts on a schedule.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:apply": "wrangler d1 execute pop_punk_bluesky --file=./schema.sql"
+  },
+  "dependencies": {
+    "@atproto/api": "^0.13.35"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8",
+    "wrangler": "^3.99.0"
+  }
+}

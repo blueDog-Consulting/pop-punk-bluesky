@@ -1,0 +1,58 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pop-punk-bluesky",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-01-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Scheduled flows. Routed by event.cron in src/index.ts.
+  "triggers": {
+    "crons": [
+      "*/10 * * * *",   // notification poll: reply to new @mentions
+      "0 15 * * *",     // daily original post (15:00 UTC)
+      "0 4 * * 1"       // weekly corpus refresh (Mondays 04:00 UTC)
+    ]
+  },
+
+  "vars": {
+    // DRY_RUN: when "true", compose+log posts/replies but do NOT send. Default safe.
+    "DRY_RUN": "true",
+    // Workers AI model ids (overridable without code changes).
+    "AI_TEXT_MODEL": "@cf/qwen/qwen3-30b-a3b-fp8",
+    "AI_EMBED_MODEL": "@cf/qwen/qwen3-embedding-0.6b",
+    // How many candidate lyric lines to shortlist from Vectorize before the LLM picks.
+    "MATCH_TOP_K": "8",
+    // Max grapheme length of a posted lyric snippet (kept short for copyright safety).
+    "SNIPPET_MAX_CHARS": "150"
+  },
+
+  "ai": { "binding": "AI" },
+
+  "vectorize": [
+    {
+      "binding": "LYRICS_INDEX",
+      "index_name": "pop-punk-lyrics"
+    }
+  ],
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pop_punk_bluesky",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+
+  "kv_namespaces": [
+    {
+      "binding": "STATE",
+      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+    }
+  ]
+
+  // Secrets (set via `wrangler secret put`), NOT stored here:
+  //   BLUESKY_HANDLE
+  //   BLUESKY_APP_PASSWORD
+  //   MANUAL_TRIGGER_KEY   (guards the manual HTTP routes)
+}

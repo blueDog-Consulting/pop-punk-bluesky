@@ -1,0 +1,8 @@
+# Copy to `.dev.vars` for local `wrangler dev`. Never commit real values.
+# In production these are set with `wrangler secret put <NAME>`.
+
+BLUESKY_HANDLE="your-bot.bsky.social"
+BLUESKY_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+
+# Shared secret required by the manual HTTP routes (?key=...).
+MANUAL_TRIGGER_KEY="choose-a-long-random-string"
