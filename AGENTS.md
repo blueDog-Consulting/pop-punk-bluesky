@@ -56,15 +56,30 @@ Both `rerank()` and `pickBestLyric()` **degrade instead of throwing** — rerank
 order, and an unparseable LLM response falls back to the top candidate. Preserve that: a bad model response
 should cost reply quality, never drop the reply.
 
-The pick is requested with **Workers AI structured output** (`response_format: json_schema`), so the
-`{choice, reason}` shape is enforced by the platform. If the model rejects that parameter the call is retried
-once without it — keep that degradation path: it's what makes the model id in `wrangler.jsonc` swappable
-without knowing whether a given model supports JSON mode.
+### Gemma 4 + structured output: read before touching `pickBestLyric`
 
-The configured text model also has a **thinking mode**, so the text path remains defensive: `parseChoice()`
-strips `<think>` blocks and takes the *last* committed JSON object, and `readChoice()` handles the object /
-string / top-level shapes. Don't "simplify" these back to a first-match regex — they're the fallback for
-models that ignore the schema.
+The pick is requested with **Workers AI structured output** (`response_format: json_schema`), but the schema
+deliberately constrains **only the integer `choice`, via an enum of the actual candidate indices**. This is not
+an oversight — Gemma 4 (26B-A4B included) has a model-level repetition bias that grammar-constrained decoding
+amplifies into runaway loops, and the reported trigger is a **free-text string field in the schema**. Adding
+`reason` (or any free string) back into the schema re-introduces that hazard. `reason` is explanatory only; it
+is still requested in the prompt and picked up by `parseChoice` on the prose path.
+
+Known Gemma 4 behaviours the code already absorbs — don't "fix" these by removing the fallbacks:
+- **Schema silently ignored** when thinking is off → prose fallback (`parseChoice`).
+- **JSON wrapped in markdown fences** → `parseChoice` extracts it (tested).
+- **Thinking traces** → `parseChoice` strips `<think>` blocks and takes the *last* committed JSON object;
+  `readChoice` handles the object / string / top-level response shapes.
+- **`response_format` rejected outright** → one retry without it, so the model id stays swappable.
+
+**Thinking mode cannot be disabled through the Workers AI binding.** It's driven by a `<|think|>` chat-template
+token, and there is no API parameter; Cloudflare applies the template. Google's documented mitigation is to ask
+for a shorter trace, which is why the system prompt ends with "Decide immediately." `repetition_penalty` and a
+bounded `max_tokens` are the other guards.
+
+If `wrangler tail` shows slow or looping picks in production, the escape hatch is config-only: set
+`AI_TEXT_MODEL` to `@cf/meta/llama-3.1-8b-instruct-fp8-fast` (non-reasoning, no documented structured-output
+pathology, slightly cheaper).
 
 ## Module map
 

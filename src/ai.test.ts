@@ -101,7 +101,43 @@ describe("pickBestLyric", () => {
     expect(run).toHaveBeenCalledTimes(1);
     const [, opts] = run.mock.calls[0];
     expect(opts.response_format.type).toBe("json_schema");
-    expect(opts.response_format.json_schema.required).toEqual(["choice", "reason"]);
+    expect(opts.response_format.json_schema.required).toEqual(["choice"]);
+  });
+
+  it("constrains only the integer choice, never a free-text field", () => {
+    // Gemma 4 has a documented repetition loop under grammar-constrained decoding
+    // when the schema contains a free-text string field. `reason` must stay out.
+    const run = vi.fn().mockResolvedValue({ response: { choice: 1 } });
+    return pickBestLyric(envWith(run), "a post", candidates).then(() => {
+      const schema = run.mock.calls[0][1].response_format.json_schema;
+      expect(Object.keys(schema.properties)).toEqual(["choice"]);
+      expect(schema.properties.reason).toBeUndefined();
+      expect(schema.properties.choice.type).toBe("integer");
+    });
+  });
+
+  it("pins the choice enum to the actual candidate indices", async () => {
+    const run = vi.fn().mockResolvedValue({ response: { choice: 1 } });
+    await pickBestLyric(envWith(run), "a post", candidates);
+    expect(run.mock.calls[0][1].response_format.json_schema.properties.choice.enum).toEqual([1, 2, 3]);
+
+    const run2 = vi.fn().mockResolvedValue({ response: { choice: 1 } });
+    await pickBestLyric(envWith(run2), "a post", candidates.slice(0, 2));
+    expect(run2.mock.calls[0][1].response_format.json_schema.properties.choice.enum).toEqual([1, 2]);
+  });
+
+  it("sends a repetition penalty to counter the model-level bias", async () => {
+    const run = vi.fn().mockResolvedValue({ response: { choice: 1 } });
+    await pickBestLyric(envWith(run), "a post", candidates);
+    expect(run.mock.calls[0][1].repetition_penalty).toBeGreaterThan(1);
+    expect(run.mock.calls[0][1].max_tokens).toBeLessThanOrEqual(1200);
+  });
+
+  it("asks the model not to deliberate, since thinking can't be disabled via the binding", async () => {
+    const run = vi.fn().mockResolvedValue({ response: { choice: 1 } });
+    await pickBestLyric(envWith(run), "a post", candidates);
+    const system = run.mock.calls[0][1].messages[0].content as string;
+    expect(system).toMatch(/decide immediately/i);
   });
 
   it("retries without response_format when the model rejects it", async () => {

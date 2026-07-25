@@ -87,18 +87,31 @@ export interface Choice {
 }
 
 /**
- * Schema for the pick. Passed as Workers AI structured output so the shape is
- * enforced by the platform instead of being recovered from prose — which matters
- * because the configured model may emit a reasoning trace before its answer.
+ * Schema for the pick, constraining ONLY the integer choice — deliberately no
+ * free-text field.
+ *
+ * Gemma 4 (26B-A4B included) has a documented model-level repetition bias that
+ * grammar-constrained decoding amplifies into runaway loops, and the reported
+ * trigger is precisely a free-text string field in the schema. The `reason` is
+ * still requested in the prompt and picked up by `parseChoice` whenever the model
+ * answers in prose; it's explanatory only, so it isn't worth constraining.
+ *
+ * The enum pins the output to the actual candidate indices, which keeps the
+ * grammar's token space as small as possible.
  */
-const CHOICE_SCHEMA = {
-  type: "object",
-  properties: {
-    choice: { type: "integer", description: "1-based index of the chosen line" },
-    reason: { type: "string", description: "short reason for the choice" },
-  },
-  required: ["choice", "reason"],
-} as const;
+function choiceSchema(candidateCount: number) {
+  return {
+    type: "object",
+    properties: {
+      choice: {
+        type: "integer",
+        enum: Array.from({ length: candidateCount }, (_, i) => i + 1),
+        description: "1-based index of the chosen line",
+      },
+    },
+    required: ["choice"],
+  };
+}
 
 /**
  * Ask the text model to choose the single most contextually-fitting lyric line
@@ -122,14 +135,23 @@ export async function pickBestLyric(
     "Given a user's post and a numbered list of candidate lyric lines, choose the ONE line " +
     "that best fits the post's mood, topic, or wording as a witty or fitting reply. " +
     'Respond ONLY as compact JSON: {"choice": <number>, "reason": "<short reason>"}. ' +
-    "Never invent a line; pick strictly from the list.";
+    "Never invent a line; pick strictly from the list. " +
+    // Gemma 4's thinking mode can't be switched off through the Workers AI
+    // binding (it's driven by a chat-template token). Google's documented
+    // mitigation is to ask for a shorter trace, which bounds the latency and
+    // output tokens we pay for on a task that needs no deliberation.
+    "Decide immediately. Do not deliberate or explain your reasoning at length.";
 
   const user = `User post:\n"""${postText.slice(0, 800)}"""\n\nCandidate lines:\n${list}`;
 
-  const parsed = await requestChoice(env, [
-    { role: "system", content: system },
-    { role: "user", content: user },
-  ]);
+  const parsed = await requestChoice(
+    env,
+    [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ],
+    candidates.length,
+  );
 
   let choice = 1;
   let reason = "fallback: first candidate";
@@ -151,13 +173,16 @@ export async function pickBestLyric(
 async function requestChoice(
   env: Env,
   messages: Array<{ role: string; content: string }>,
+  candidateCount: number,
 ): Promise<Choice | null> {
   const base = {
     messages,
     temperature: 0.4,
-    // Generous headroom: a reasoning trace must not consume the budget before
-    // the answer is emitted.
+    // Headroom for a reasoning trace, but bounded: it also caps the damage if the
+    // model falls into a repetition loop under grammar-constrained decoding.
     max_tokens: 1200,
+    // Counters the model-level repetition bias that constrained decoding amplifies.
+    repetition_penalty: 1.1,
   };
   const model = env.AI_TEXT_MODEL as keyof AiModels;
 
@@ -165,7 +190,7 @@ async function requestChoice(
   try {
     out = await env.AI.run(model, {
       ...base,
-      response_format: { type: "json_schema", json_schema: CHOICE_SCHEMA },
+      response_format: { type: "json_schema", json_schema: choiceSchema(candidateCount) },
     } as never);
   } catch {
     try {
