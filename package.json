@@ -13,12 +13,12 @@
     "db:apply": "wrangler d1 execute pop_punk_bluesky --file=./schema.sql"
   },
   "dependencies": {
-    "@atproto/api": "^0.13.35"
+    "@atproto/api": "latest"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260722.1",
-    "typescript": "^5.7.3",
-    "vitest": "^3.2.7",
-    "wrangler": "^4.114.0"
+    "@cloudflare/workers-types": "^5",
+    "typescript": "^6",
+    "vitest": "^4",
+    "wrangler": "^4"
   }
 }
