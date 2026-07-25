@@ -215,7 +215,8 @@ export interface PostFilter {
   offset?: number;
 }
 
-export async function listPosts(env: Env, f: PostFilter = {}): Promise<PostRow[]> {
+/** Build the shared WHERE clause so listing and counting can't drift apart. */
+function postsWhere(f: PostFilter): { clause: string; binds: unknown[] } {
   const where: string[] = [];
   const binds: unknown[] = [];
 
@@ -233,16 +234,29 @@ export async function listPosts(env: Env, f: PostFilter = {}): Promise<PostRow[]
     binds.push(like, like, like, like);
   }
 
+  return { clause: where.length ? `WHERE ${where.join(" AND ")}` : "", binds };
+}
+
+export async function listPosts(env: Env, f: PostFilter = {}): Promise<PostRow[]> {
+  const { clause, binds } = postsWhere(f);
   const limit = Math.min(Math.max(f.limit ?? 50, 1), 200);
   const offset = Math.max(f.offset ?? 0, 0);
-  const sql =
-    `SELECT * FROM posts ${where.length ? "WHERE " + where.join(" AND ") : ""}` +
-    ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`;
 
-  const res = await env.DB.prepare(sql)
+  const res = await env.DB.prepare(
+    `SELECT * FROM posts ${clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+  )
     .bind(...binds, limit, offset)
     .all<PostRow>();
   return res.results ?? [];
+}
+
+/** Total rows matching the same filter, for pagination. */
+export async function countPosts(env: Env, f: PostFilter = {}): Promise<number> {
+  const { clause, binds } = postsWhere(f);
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM posts ${clause}`)
+    .bind(...binds)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 export async function listRuns(env: Env, limit = 20): Promise<RunRow[]> {

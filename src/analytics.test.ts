@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { bskyUrl, getDownvotedLineIds, listPosts, setVote } from "./analytics";
+import { bskyUrl, countPosts, getDownvotedLineIds, listPosts, setVote } from "./analytics";
 import type { Env } from "./env";
 
 describe("bskyUrl", () => {
@@ -101,6 +101,47 @@ describe("listPosts", () => {
     await listPosts(env);
     expect(calls[0].sql).not.toContain("WHERE");
     expect(calls[0].binds).toEqual([50, 0]);
+  });
+
+  it("applies limit and offset for paging", async () => {
+    const { env, calls } = dbStub([]);
+    await listPosts(env, { limit: 25, offset: 50 });
+    expect(calls[0].binds).toEqual([25, 50]);
+  });
+
+  it("floors a negative offset", async () => {
+    const { env, calls } = dbStub([]);
+    await listPosts(env, { limit: 25, offset: -10 });
+    expect(calls[0].binds).toEqual([25, 0]);
+  });
+});
+
+describe("countPosts", () => {
+  it("counts with the same filter bindings as listPosts, without paging binds", async () => {
+    const { env, calls } = dbStub({ n: 137 });
+    const n = await countPosts(env, { kind: "reply", search: "summer" });
+    expect(n).toBe(137);
+    expect(calls[0].sql).toContain("COUNT(*)");
+    expect(calls[0].sql).toContain("kind = ?");
+    expect(calls[0].binds).toEqual(["reply", "%summer%", "%summer%", "%summer%", "%summer%"]);
+  });
+
+  it("returns 0 when the row is missing", async () => {
+    const { env } = dbStub(null);
+    expect(await countPosts(env)).toBe(0);
+  });
+
+  it("shares the WHERE clause with listPosts so they cannot drift", async () => {
+    const filter = { kind: "original" as const, vote: 1, search: "x" };
+    const a = dbStub([]);
+    await listPosts(a.env, filter);
+    const b = dbStub({ n: 0 });
+    await countPosts(b.env, filter);
+
+    const whereOf = (sql: string) => sql.slice(sql.indexOf("WHERE"), sql.indexOf("ORDER") >>> 0 || undefined);
+    expect(whereOf(a.calls[0].sql).startsWith("WHERE")).toBe(true);
+    // Same filter binds, in the same order; list just appends limit/offset.
+    expect(a.calls[0].binds.slice(0, b.calls[0].binds.length)).toEqual(b.calls[0].binds);
   });
 });
 

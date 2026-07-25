@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { esc, timeAgo, renderDashboard } from "./dashboard";
+import { esc, timeAgo, renderDashboard, pageHref } from "./dashboard";
 import type { PostRow, RunRow, Summary } from "./analytics";
 import type { Env } from "./env";
 
@@ -97,6 +97,7 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     overridden: ["rerankTopN"],
     bands: [{ band: "Example Band", posts: 3, up: 2, down: 1 }],
     filter: {},
+    page: { current: 1, size: 25, total: 1 },
     now: 1_000_000,
     env,
     ...over,
@@ -113,12 +114,7 @@ describe("renderDashboard", () => {
 
   it("shows the live/dry-run badge from env", () => {
     expect(render()).toContain(">LIVE<");
-    const dry = renderDashboard({
-      summary, posts: [], runs: [], bands: [], filter: {}, now: 1_000_000,
-      settings: { matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 },
-      overridden: [],
-      env: { ...env, DRY_RUN: "true" } as unknown as Env,
-    });
+    const dry = render({ env: { ...env, DRY_RUN: "true" } as unknown as Env });
     expect(dry).toContain(">DRY RUN<");
   });
 
@@ -163,12 +159,84 @@ describe("renderDashboard", () => {
   });
 
   it("shows empty states", () => {
-    const html = render({ posts: [], runs: [] });
+    const html = render({ posts: [], runs: [], page: { current: 1, size: 25, total: 0 } });
     expect(html).toContain("No posts yet");
     expect(html).toContain("No runs recorded yet");
   });
 
   it("marks dry-run rows", () => {
     expect(render({ posts: [post({ dry_run: 1, uri: null })] })).toContain(">dry<");
+  });
+
+  it("distinguishes an empty corpus from an empty filter result", () => {
+    expect(render({ posts: [], page: { current: 1, size: 25, total: 0 } })).toContain("No posts yet");
+    expect(
+      render({ posts: [], filter: { search: "zzz" }, page: { current: 1, size: 25, total: 0 } }),
+    ).toContain("No posts match this filter");
+  });
+});
+
+describe("pageHref", () => {
+  it("omits page=1 and empty filters", () => {
+    expect(pageHref({}, 1)).toBe("/dashboard");
+  });
+
+  it("preserves active filters across pages", () => {
+    expect(pageHref({ search: "summer", kind: "reply", vote: "-1" }, 3)).toBe(
+      "/dashboard?q=summer&kind=reply&vote=-1&page=3",
+    );
+  });
+
+  it("encodes search terms", () => {
+    expect(pageHref({ search: "a & b" }, 2)).toBe("/dashboard?q=a+%26+b&page=2");
+  });
+});
+
+describe("pagination controls", () => {
+  const many = Array.from({ length: 25 }, (_, i) => post({ id: i + 1 }));
+
+  it("hides the pager when there are no rows", () => {
+    // Scoped to the rendered element — ".pager" also appears in the stylesheet.
+    expect(render({ posts: [], page: { current: 1, size: 25, total: 0 } })).not.toContain(
+      '<div class="pager">',
+    );
+    expect(render({ posts: many, page: { current: 1, size: 25, total: 60 } })).toContain(
+      '<div class="pager">',
+    );
+  });
+
+  it("shows the row range and page count", () => {
+    const html = render({ posts: many, page: { current: 2, size: 25, total: 120 } });
+    expect(html).toContain("26–50 of 120");
+    expect(html).toContain("Page 2 / 5");
+  });
+
+  it("disables Prev/First on the first page and links Next", () => {
+    const html = render({ posts: many, page: { current: 1, size: 25, total: 120 } });
+    expect(html).toMatch(/<span class="pg disabled">‹ Prev<\/span>/);
+    expect(html).toMatch(/<span class="pg disabled">« First<\/span>/);
+    expect(html).toContain('href="/dashboard?page=2"');
+  });
+
+  it("disables Next/Last on the final page and links Prev", () => {
+    const html = render({ posts: many, page: { current: 5, size: 25, total: 120 } });
+    expect(html).toMatch(/<span class="pg disabled">Next ›<\/span>/);
+    expect(html).toMatch(/<span class="pg disabled">Last »<\/span>/);
+    expect(html).toContain('href="/dashboard?page=4"');
+  });
+
+  it("carries filters into pager links", () => {
+    const html = render({
+      posts: many,
+      filter: { kind: "reply" },
+      page: { current: 1, size: 25, total: 60 },
+    });
+    expect(html).toContain("kind=reply&amp;page=2");
+  });
+
+  it("clamps the last-page link to the real page count", () => {
+    const html = render({ posts: many, page: { current: 1, size: 25, total: 51 } });
+    expect(html).toContain("Page 1 / 3");
+    expect(html).toContain('href="/dashboard?page=3"');
   });
 });

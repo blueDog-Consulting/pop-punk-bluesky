@@ -6,6 +6,7 @@ import { buildCorpus, embedPending } from "./lyrics/corpus";
 import { countLyricLines } from "./state";
 import {
   bandLeaderboard,
+  countPosts,
   finishRun,
   getSummary,
   listPosts,
@@ -128,9 +129,14 @@ async function dashboard(_request: Request, env: Env, url: URL): Promise<Respons
       ? Number.parseInt(voteParam, 10)
       : undefined;
 
-  const [summary, posts, runs, settings, overridden, bands] = await Promise.all([
+  const filter = { kind, vote, search };
+  const pageSize = 25;
+  const page = Math.max(1, intParam(url, "page") ?? 1);
+
+  const [summary, posts, total, runs, settings, overridden, bands] = await Promise.all([
     getSummary(env, now),
-    listPosts(env, { kind, vote, search, limit: 100 }),
+    listPosts(env, { ...filter, limit: pageSize, offset: (page - 1) * pageSize }),
+    countPosts(env, filter),
     listRuns(env, 20),
     loadSettings(env),
     overriddenKeys(env),
@@ -145,6 +151,7 @@ async function dashboard(_request: Request, env: Env, url: URL): Promise<Respons
     overridden,
     bands,
     filter: { kind: kindParam ?? undefined, vote: voteParam ?? undefined, search },
+    page: { current: page, size: pageSize, total },
     now,
     env,
   });

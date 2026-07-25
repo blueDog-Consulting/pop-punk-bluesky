@@ -56,7 +56,8 @@ It gives you:
 - **Bands by reception** — which bands' lines actually land, ranked by net votes.
 - **Posts & replies** — every post the bot composed (including dry-run ones), searchable and filterable by
   kind and vote, showing the source line, both match scores, the LLM's stated reason, the post it replied to,
-  and a direct **open ↗** link to the live post on bsky.app.
+  and a direct **open ↗** link to the live post on bsky.app. Paginated 25/page, with filters preserved across
+  pages.
 
 ### 👍 / 👎 feedback actually changes behaviour
 

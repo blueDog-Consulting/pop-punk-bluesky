@@ -40,8 +40,51 @@ export interface DashboardData {
   overridden: string[];
   bands: Array<{ band: string; posts: number; up: number; down: number }>;
   filter: { kind?: string; vote?: string; search?: string };
+  page: Page;
   now: number;
   env: Env;
+}
+
+export interface Page {
+  /** 1-based current page. */
+  current: number;
+  size: number;
+  /** Total rows matching the active filter. */
+  total: number;
+}
+
+/** Build a /dashboard query string preserving filters while changing the page. */
+export function pageHref(filter: DashboardData["filter"], page: number): string {
+  const q = new URLSearchParams();
+  if (filter.search) q.set("q", filter.search);
+  if (filter.kind) q.set("kind", filter.kind);
+  if (filter.vote) q.set("vote", filter.vote);
+  if (page > 1) q.set("page", String(page));
+  const s = q.toString();
+  return s ? `/dashboard?${s}` : "/dashboard";
+}
+
+function pager(d: DashboardData): string {
+  const { current, size, total } = d.page;
+  const pages = Math.max(1, Math.ceil(total / size));
+  if (total === 0) return "";
+
+  const from = (current - 1) * size + 1;
+  const to = Math.min(current * size, total);
+  const link = (page: number, label: string, disabled: boolean) =>
+    disabled
+      ? `<span class="pg disabled">${label}</span>`
+      : `<a class="pg" href="${esc(pageHref(d.filter, page))}">${label}</a>`;
+
+  return `<div class="pager">
+    <span class="sub">${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()}</span>
+    <span style="flex:1"></span>
+    ${link(1, "« First", current <= 1)}
+    ${link(current - 1, "‹ Prev", current <= 1)}
+    <span class="sub">Page ${current} / ${pages}</span>
+    ${link(current + 1, "Next ›", current >= pages)}
+    ${link(pages, "Last »", current >= pages)}
+  </div>`;
 }
 
 export function renderDashboard(d: DashboardData): string {
@@ -115,6 +158,11 @@ export function renderDashboard(d: DashboardData): string {
   .field input { width:100%; }
   .field .hint { font-size:11px; color:var(--muted); margin-top:4px; }
   .mod { color:var(--accent); font-weight:600; }
+  .pager { display:flex; gap:10px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+  .pg { font-size:12px; padding:6px 11px; border-radius:7px; border:1px solid var(--line);
+    background:var(--chip); color:var(--fg); text-decoration:none; }
+  .pg:hover { border-color:var(--muted); }
+  .pg.disabled { opacity:.4; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
     background:var(--panel); border:1px solid var(--line); border-radius:8px;
     padding:10px 16px; opacity:0; transition:opacity .2s; pointer-events:none; }
@@ -246,12 +294,17 @@ export function renderDashboard(d: DashboardData): string {
         <tbody>
         ${
           d.posts.length === 0
-            ? `<tr><td colspan="8" class="empty">No posts yet. Run <code>/run/poll</code> or <code>/run/post</code> to generate some.</td></tr>`
+            ? `<tr><td colspan="8" class="empty">${
+                d.page.total === 0 && !d.filter.search && !d.filter.kind && !d.filter.vote
+                  ? "No posts yet. Run <code>/run/poll</code> or <code>/run/post</code> to generate some."
+                  : "No posts match this filter."
+              }</td></tr>`
             : d.posts.map((p) => postRow(p, d.now)).join("")
         }
         </tbody>
       </table>
     </div>
+    ${pager(d)}
   </section>
 </main>
 <div id="toast"></div>
