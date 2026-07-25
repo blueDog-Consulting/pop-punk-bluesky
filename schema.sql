@@ -39,3 +39,55 @@ CREATE TABLE IF NOT EXISTS fetch_cache (
   status        TEXT NOT NULL,                -- 'hit' | 'miss'
   fetched_at    INTEGER NOT NULL
 );
+
+-- ---------------------------------------------------------------------------
+-- Analytics / dashboard
+-- ---------------------------------------------------------------------------
+
+-- Every post and reply the bot composes, including dry-run ones (dry_run = 1),
+-- so the dashboard can show what *would* have gone out before you go live.
+CREATE TABLE IF NOT EXISTS posts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  uri           TEXT,                         -- at:// uri; NULL for dry runs
+  cid           TEXT,
+  kind          TEXT NOT NULL,                -- 'reply' | 'original'
+  text          TEXT NOT NULL,                -- exactly what was posted
+  line_id       TEXT,                         -- lyric_lines.id that produced it
+  band_name     TEXT,
+  song_title    TEXT,
+  vector_score  REAL,                         -- Vectorize similarity
+  rerank_score  REAL,                         -- cross-encoder relevance
+  pick_reason   TEXT,                         -- why the LLM chose this line
+  text_model    TEXT,
+  -- Reply context
+  reply_to_uri  TEXT,
+  reply_to_handle TEXT,
+  reply_to_text TEXT,
+  dry_run       INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,             -- unix seconds
+  -- Feedback: -1 downvote, 0 unrated, 1 upvote
+  vote          INTEGER NOT NULL DEFAULT 0,
+  voted_at      INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_kind ON posts(kind);
+CREATE INDEX IF NOT EXISTS idx_posts_vote ON posts(vote);
+CREATE INDEX IF NOT EXISTS idx_posts_line ON posts(line_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_uri ON posts(uri) WHERE uri IS NOT NULL;
+
+-- One row per cron firing or manual trigger, for run analytics.
+CREATE TABLE IF NOT EXISTS runs (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind          TEXT NOT NULL,                -- 'poll' | 'post' | 'refresh' | manual action
+  trigger       TEXT NOT NULL,                -- 'cron' | 'manual'
+  started_at    INTEGER NOT NULL,
+  finished_at   INTEGER,
+  duration_ms   INTEGER,
+  ok            INTEGER,                      -- 1 success, 0 failure
+  stats         TEXT,                         -- JSON blob of per-run counters
+  error         TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_kind ON runs(kind);

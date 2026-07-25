@@ -69,9 +69,8 @@ export async function fetchLines(
   artist: string,
   title: string,
   now: number,
+  maxChars: number = snippetMaxChars(env),
 ): Promise<FetchResult | null> {
-  const maxChars = snippetMaxChars(env);
-
   const sources: Array<{ name: FetchResult["source"]; fn: () => Promise<string | null> }> = [
     { name: "lrclib", fn: () => fetchFromLrclib(artist, title) },
     { name: "lyrics.ovh", fn: () => fetchFromLyricsOvh(artist, title) },

@@ -68,6 +68,9 @@ The configured text model has a **thinking mode**, so `parseChoice()` strips `<t
 | `src/bluesky.ts` | Auth (session cached in KV, auto-refresh on 401), `post`/`reply` w/ richtext facets, `listMentions` |
 | `src/ai.ts` | `embed`/`embedMany`, `rerank`, `pickBestLyric` (+ `parseChoice`) |
 | `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick) + `formatSnippet` |
+| `src/analytics.ts` | `recordPost`/`startRun`/`finishRun`, `setVote`, dashboard queries, `bskyUrl` |
+| `src/dashboard.ts` | `renderDashboard` — server-rendered HTML, inline CSS/JS |
+| `src/settings.ts` | `loadSettings`/`saveSettings` — KV overrides over env defaults |
 | `src/replies.ts` | `handleMentions`, safety filter (`isSafeToAnswer`), `cleanPostText` |
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
@@ -97,9 +100,18 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **Idempotency is required.** Overlapping crons and retries must never double-reply or double-post. Use the
   KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`) and the notification
   cursor. When adding flows, key new work in KV/D1 similarly.
-- **Config over code.** Model ids, cron cadences, `MATCH_TOP_K`, and `SNIPPET_MAX_CHARS` live in
-  `wrangler.jsonc` vars so they change without a code edit. Keep the embedding model's dimensions in sync with
-  the Vectorize index (currently 1024).
+- **Config over code.** Model ids and cron cadences live in `wrangler.jsonc` vars so they change without a code
+  edit. Keep the embedding model's dimensions in sync with the Vectorize index (currently 1024).
+- **Tunables go through `settings.ts`, not `env` directly.** `matchTopK`, `rerankTopN`, and `snippetMaxChars`
+  are dashboard-editable: the env var is the default and a KV entry overrides it. Read them via
+  `loadSettings(env)` — reading the raw env var re-breaks live tuning. Resolve settings **once per run** and
+  thread them down (see `handleMentions`), not per-item.
+- **Analytics must never break the work.** `startRun`/`finishRun`/`getDownvotedLineIds` all swallow errors by
+  design. A dashboard or D1 problem should cost visibility, never a reply.
+- **A 👎 is functional, not decorative.** Downvoted `line_id`s are excluded from Vectorize results and from
+  original-post selection. Keep that wired up when refactoring matching.
+- **Escape everything rendered.** Post text and handles are attacker-controlled (anyone can @mention the bot).
+  All dashboard interpolation goes through `esc()`.
 - **Secrets** (`BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`, `MANUAL_TRIGGER_KEY`) come from `wrangler secret` /
   `.dev.vars` (git-ignored). Never commit them or add them to `wrangler.jsonc`.
 - **Tests** live beside source as `*.test.ts`, use `vitest`, mock all bindings, and use synthetic lyric text.

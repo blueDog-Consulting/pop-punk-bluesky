@@ -1,0 +1,105 @@
+import { describe, it, expect, vi } from "vitest";
+import { clamp, defaults, loadSettings, saveSettings, overriddenKeys } from "./settings";
+import type { Env } from "./env";
+
+function envWith(stored: Record<string, number> | null) {
+  const put = vi.fn().mockResolvedValue(undefined);
+  const get = vi.fn().mockResolvedValue(stored);
+  return {
+    env: {
+      STATE: { get, put },
+      MATCH_TOP_K: "25",
+      RERANK_TOP_N: "4",
+      SNIPPET_MAX_CHARS: "150",
+    } as unknown as Env,
+    put,
+    get,
+  };
+}
+
+describe("clamp", () => {
+  it("clamps into range and truncates", () => {
+    expect(clamp("rerankTopN", 999)).toBe(20);
+    expect(clamp("rerankTopN", 0)).toBe(1);
+    expect(clamp("rerankTopN", "6")).toBe(6);
+    expect(clamp("rerankTopN", 4.7)).toBe(4);
+    expect(clamp("matchTopK", 1000)).toBe(100);
+    expect(clamp("snippetMaxChars", 10)).toBe(40);
+    expect(clamp("snippetMaxChars", 9999)).toBe(280);
+  });
+
+  it("returns null for non-numeric input", () => {
+    expect(clamp("rerankTopN", "abc")).toBeNull();
+    expect(clamp("rerankTopN", null)).toBeNull();
+  });
+});
+
+describe("defaults", () => {
+  it("reads env vars", () => {
+    const { env } = envWith(null);
+    expect(defaults(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+  });
+});
+
+describe("loadSettings", () => {
+  it("returns env defaults when nothing is stored", async () => {
+    const { env } = envWith(null);
+    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+  });
+
+  it("applies stored overrides on top of defaults", async () => {
+    const { env } = envWith({ rerankTopN: 8 });
+    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 8, snippetMaxChars: 150 });
+  });
+
+  it("clamps out-of-range stored values", async () => {
+    const { env } = envWith({ rerankTopN: 9999 });
+    expect((await loadSettings(env)).rerankTopN).toBe(20);
+  });
+
+  it("ignores unknown stored keys", async () => {
+    const { env } = envWith({ somethingElse: 5 } as unknown as Record<string, number>);
+    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+  });
+
+  it("falls back to defaults if KV read throws", async () => {
+    const { env } = envWith(null);
+    (env.STATE.get as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("kv down"));
+    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+  });
+});
+
+describe("saveSettings", () => {
+  it("persists only known keys, clamped", async () => {
+    const { env, put } = envWith({});
+    // `bogus` mimics an unexpected field arriving from the dashboard POST body.
+    await saveSettings(env, { rerankTopN: "7", bogus: 1, matchTopK: 500 } as Record<string, unknown>);
+    const written = JSON.parse(put.mock.calls[0][1] as string);
+    expect(written).toEqual({ rerankTopN: 7, matchTopK: 100 });
+    expect(written.bogus).toBeUndefined();
+  });
+
+  it("merges with existing overrides rather than replacing them", async () => {
+    const { env, put } = envWith({ matchTopK: 40 });
+    await saveSettings(env, { rerankTopN: 6 });
+    expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ matchTopK: 40, rerankTopN: 6 });
+  });
+
+  it("an empty value clears the override", async () => {
+    const { env, put } = envWith({ matchTopK: 40, rerankTopN: 6 });
+    await saveSettings(env, { matchTopK: "" });
+    expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ rerankTopN: 6 });
+  });
+});
+
+describe("overriddenKeys", () => {
+  it("lists only stored keys", async () => {
+    const { env } = envWith({ rerankTopN: 8 });
+    expect(await overriddenKeys(env)).toEqual(["rerankTopN"]);
+  });
+
+  it("is empty when nothing is stored", async () => {
+    const { env } = envWith(null);
+    expect(await overriddenKeys(env)).toEqual([]);
+  });
+});

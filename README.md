@@ -40,15 +40,46 @@ deliberately conservative:
   attributed snippet** (default ≤ 150 chars, capped again at Bluesky's 300-grapheme limit).
 - It never re-posts full lyrics. Review each source's terms before deploying, and keep snippets short.
 
+## Dashboard
+
+Visit `https://<your-worker>.workers.dev/dashboard?key=<MANUAL_TRIGGER_KEY>` once — a session cookie is set so
+subsequent visits don't need the key.
+
+It gives you:
+
+- **Overview** — totals for posts/replies/originals, 👍/👎 counts and approval rate, average rerank score,
+  runs and failures in the last 24h, corpus size, and a live/dry-run badge.
+- **Tuning** — edit `matchTopK`, `rerankTopN`, and `snippetMaxChars` and save. Values are stored in KV and
+  override `wrangler.jsonc` **without a redeploy**; clear a field to fall back to the deployed default.
+- **Recent runs** — every cron firing and manual trigger with duration, status, and per-run stats, so a failed
+  poll is visible instead of buried in logs.
+- **Bands by reception** — which bands' lines actually land, ranked by net votes.
+- **Posts & replies** — every post the bot composed (including dry-run ones), searchable and filterable by
+  kind and vote, showing the source line, both match scores, the LLM's stated reason, the post it replied to,
+  and a direct **open ↗** link to the live post on bsky.app.
+
+### 👍 / 👎 feedback actually changes behaviour
+
+Votes aren't just recorded. **A 👎 removes that lyric line from future matching** — it's filtered out of
+Vectorize results for replies and skipped when choosing original posts. So downvoting a line that landed badly
+permanently retires it, and the corpus quietly improves as you rate. 👍 is currently signal-only (it surfaces
+in the band leaderboard and approval rate).
+
+Because dry-run posts are recorded too, you can seed the corpus, run `/run/poll` and `/run/post` with
+`DRY_RUN=true`, and rate the output on the dashboard **before** anything reaches Bluesky.
+
 ## Project layout
 
 ```
-src/index.ts          Worker entry: cron router + guarded manual HTTP routes
+src/index.ts          Worker entry: cron router, dashboard, JSON API, manual routes
 src/bluesky.ts        Auth (session cached in KV, auto-refresh), post/reply with richtext facets, notifications
-src/ai.ts             Workers AI: embeddings + best-line selection
-src/match.ts          embed post → Vectorize query → AI pick → attributed snippet
+src/ai.ts             Workers AI: embeddings, cross-encoder rerank, best-line selection
+src/match.ts          embed post → Vectorize → rerank → AI pick → attributed snippet
 src/replies.ts        Notification handling, safety filter, reply composition
 src/originalPost.ts   Scheduled original posts with recent-use dedupe
+src/analytics.ts      Post/run recording, votes, dashboard queries, bsky permalinks
+src/dashboard.ts      Server-rendered dashboard HTML (inline CSS/JS, no build step)
+src/settings.ts       Runtime-tunable settings (KV overrides over wrangler.jsonc vars)
 src/lyrics/fetch.ts   LRCLIB + lyrics.ovh clients, short-line extraction, D1-cached
 src/lyrics/corpus.ts  Corpus build/refresh (MusicBrainz → lyrics → Vectorize + D1)
 src/state.ts          KV + D1 helpers
@@ -119,11 +150,16 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 
 | Route | Does |
 | --- | --- |
-| `GET /health` | Status + corpus line count + dry-run flag |
+| `GET /health` | Status + corpus line count + dry-run flag (no auth) |
+| `GET /dashboard` | Analytics, post list, voting, tuning |
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed` | Embed pending lines into Vectorize |
 | `GET /run/poll` | Poll notifications and reply to mentions |
 | `GET /run/post` | Publish one original post |
+| `POST /api/vote` | `{ id, vote: -1 \| 0 \| 1 }` |
+| `GET\|POST /api/settings` | Read or update tuning values |
+| `GET /api/posts[?q=&limit=&offset=]` | Post list as JSON |
+| `GET /api/summary` | Summary metrics as JSON |
 
 ## Scripts
 
