@@ -4,15 +4,16 @@ A Bluesky bot that lives on Cloudflare and replies to posts with a **contextuall
 2000s pop-punk song** — and posts original pop-punk lines on a schedule.
 
 When someone @mentions the bot, it reads their post, finds the lyric line that best fits the vibe using
-**Cloudflare Workers AI + Vectorize** semantic search, and replies with a short, attributed snippet
-(`— Band, "Song"`). No external AI keys required — everything runs on the Cloudflare stack.
+**Cloudflare Workers AI + Vectorize** semantic search, then quotes that line **together with the lines
+leading up to it** — so the reply reads as a passage that lands, not a fragment — credited as
+`— Band, "Song"`. No external AI keys required; everything runs on the Cloudflare stack.
 
 ## How it works
 
 ```
-@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ cross-encoder rerank to 4 ─▶ LLM picks best ─▶ reply w/ credit
-   cron  ─▶ pick a corpus line ─▶ original post w/ credit
-   cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ short lines ─▶ Vectorize + D1
+@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ rerank to 4 ─▶ LLM picks ─▶ grow to a passage ─▶ reply w/ credit
+   cron  ─▶ pick a corpus line ─▶ grow to a passage ─▶ original post w/ credit
+   cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ positioned lines ─▶ Vectorize + D1
 ```
 
 - **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings,
@@ -30,10 +31,25 @@ returns lines that are *topically* near the post; the cross-encoder reads the po
 *together* and is much better at judging which line actually lands. Reranking costs a fraction of an LLM call,
 so widening Vectorize recall to 25 and letting the reranker discard the near-misses improves quality while
 keeping the LLM prompt short.
+
 - **Vectorize** — semantic index over short candidate lyric lines.
 - **D1** — band/song metadata, the lyric-line corpus, and a fetch cache.
 - **KV** — Bluesky session tokens, the notification cursor, and dedupe sets.
 - **Cron Triggers** — reply polling, scheduled posts, weekly corpus refresh.
+
+### Passages, not fragments
+
+One line usually isn't enough. The matcher still picks a single best line, but the post quotes the
+**contiguous run of lines leading up to it**, growing backwards until it hits `PASSAGE_MAX_LINES` (8) or runs
+out of characters. Growing backwards is deliberate: the chosen line stays last, so the quote builds toward it
+instead of burying it. When the match has nothing before it, the passage extends forward instead.
+
+Lines are stored with their position in the song, and **a passage never crosses a gap**. Extraction drops
+some lines (repeated choruses, over-long ones), which leaves holes in the numbering — a hole means the two
+sides aren't adjacent in the song, so joining them would produce a quote that was never sung. The builder
+stops at the hole instead.
+
+Set `PASSAGE_MAX_LINES` to 1 from the dashboard for the old one-line behaviour, no redeploy needed.
 
 ### About lyrics & copyright
 
@@ -42,8 +58,9 @@ deliberately conservative:
 
 - It fetches from **ToS-permissible lyrics APIs** — [LRCLIB](https://lrclib.net) (primary) and
   [lyrics.ovh](https://lyrics.ovh) (fallback) — rather than scraping HTML.
-- It stores only **short individual lines** internally to power matching, and only ever **posts a short,
-  attributed snippet** (default ≤ 150 chars, capped again at Bluesky's 300-grapheme limit).
+- It stores **individual short lines** internally to power matching, plus the lines around them so a quote
+  can be contiguous, and only ever **posts a short attributed snippet** — at most `PASSAGE_MAX_LINES` (8)
+  lines and `SNIPPET_MAX_CHARS` (260) characters, capped again at Bluesky's 300-grapheme limit.
 - It never re-posts full lyrics. Review each source's terms before deploying, and keep snippets short.
 
 ## Dashboard
@@ -112,7 +129,8 @@ src/lyrics/fetch.ts   LRCLIB + lyrics.ovh clients, short-line extraction, D1-cac
 src/lyrics/corpus.ts  Corpus build/refresh (MusicBrainz → lyrics → Vectorize + D1)
 src/state.ts          KV + D1 helpers
 data/bands.json       Curated 2000s pop-punk band list (metadata only — no lyrics)
-schema.sql            D1 schema
+schema.sql            D1 schema (fresh databases)
+migrations/           ADD COLUMN steps for databases that already exist
 ```
 
 ## Setup
@@ -163,7 +181,7 @@ production — deployed secrets come only from `wrangler secret put`.
 npm install
 ./scripts/cf.sh whoami       # verify the token and see the account's resources
 ./scripts/cf.sh provision    # create KV + D1 + Vectorize, write ids into wrangler.jsonc
-./scripts/cf.sh schema       # apply schema.sql to the remote D1
+./scripts/cf.sh schema       # apply migrations + schema.sql to the remote D1
 ./scripts/cf.sh secrets      # set BLUESKY_HANDLE / BLUESKY_APP_PASSWORD / MANUAL_TRIGGER_KEY
 ./scripts/cf.sh deploy       # typecheck + test, then deploy
 ./scripts/cf.sh seed         # build the corpus and embed it
@@ -173,6 +191,20 @@ npm install
 secret — commit them). Every command takes `-p PROFILE` to choose an account and
 `-y` to skip confirmations; `./scripts/cf.sh run <anything>` passes an arbitrary
 wrangler command through with the account still pinned.
+
+#### Upgrading an existing deployment
+
+`schema` applies `migrations/` before `schema.sql`, so an existing database picks up
+new columns in place — nothing is dropped and votes are preserved. Passages also need
+the corpus rebuilt, because the lines *around* a match were never stored before:
+
+```bash
+./scripts/cf.sh schema           # adds the line-position columns
+./scripts/cf.sh seed --force     # re-fetch; --force bypasses the 30-day fetch cache
+```
+
+Without `--force` the rebuild is a no-op — the cache records that a song was fetched,
+not how it was parsed. Until it runs, replies quote a single line exactly as before.
 
 The bot starts in **`DRY_RUN` mode** (composes and logs posts without sending).
 Watch a full cron cycle with `./scripts/cf.sh tail`, then flip it live by setting
@@ -191,7 +223,7 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 | --- | --- |
 | `GET /health` | Status + corpus line count + dry-run flag (no auth) |
 | `GET /dashboard` | Analytics, post list, voting, tuning |
-| `GET /run/build-corpus[&maxBands=&tracksPerBand=]` | Fetch tracks + lyric lines into D1 |
+| `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed` | Embed pending lines into Vectorize |
 | `GET /run/poll` | Poll notifications and reply to mentions |
 | `GET /run/post` | Publish one original post |
@@ -221,6 +253,9 @@ Tune in `wrangler.jsonc` without code changes:
   with the Vectorize index — currently 1024).
 - **`MATCH_TOP_K`** — Vectorize recall width (candidates fed to the reranker).
 - **`RERANK_TOP_N`** — how many reranked lines the LLM chooses from.
-- **`SNIPPET_MAX_CHARS`** — max snippet length (kept short for copyright safety).
+- **`SNIPPET_MAX_CHARS`** — max length of the whole quote (kept short for copyright safety).
+- **`PASSAGE_MAX_LINES`** — max lines one quote may span; `1` restores single-line quotes.
+- **`LINE_MAX_CHARS`** — longest individual line kept when harvesting. Corpus-build only: changing it does
+  nothing until you re-run `seed --force`.
 
 Add or remove bands in `data/bands.json` (metadata only) and re-run `build-corpus`.

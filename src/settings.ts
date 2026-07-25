@@ -41,11 +41,27 @@ export const SPEC = {
   },
   snippetMaxChars: {
     envVar: "SNIPPET_MAX_CHARS",
-    fallback: 150,
+    fallback: 260,
     min: 40,
     max: 280,
     label: "Snippet max chars",
-    hint: "keep short for copyright",
+    hint: "total quote length posted",
+  },
+  passageMaxLines: {
+    envVar: "PASSAGE_MAX_LINES",
+    fallback: 8,
+    min: 1,
+    max: 12,
+    label: "Passage max lines",
+    hint: "1 = single line only",
+  },
+  lineMaxChars: {
+    envVar: "LINE_MAX_CHARS",
+    fallback: 150,
+    min: 40,
+    max: 200,
+    label: "Harvest line max chars",
+    hint: "corpus build only; needs a rebuild",
   },
 } as const satisfies Record<string, Spec>;
 

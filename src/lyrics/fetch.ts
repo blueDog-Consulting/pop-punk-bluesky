@@ -27,31 +27,65 @@ export async function getJson<T>(url: string): Promise<T | null> {
   }
 }
 
+export interface ExtractedLine {
+  line: string;
+  /**
+   * Ordinal in the song's sung-line sequence. Gaps are meaningful: a missing pos
+   * means a line was dropped, so its neighbours are NOT adjacent and must never be
+   * quoted as a run.
+   */
+  pos: number;
+  /** Eligible to be embedded, matched, and quoted as the headline of a post. */
+  candidate: boolean;
+}
+
 export interface FetchResult {
   source: "lrclib" | "lyrics.ovh";
-  lines: string[]; // short, de-duplicated candidate lines
+  lines: ExtractedLine[];
 }
 
 const cacheKey = (source: string, artist: string, title: string) =>
   `${source}:${artist.toLowerCase()}:${title.toLowerCase()}`;
 
+/** Below this a line is real, but too slight to stand on its own as a quote. */
+const MIN_CANDIDATE_CHARS = 12;
+
+const SECTION_MARKER = /^[\[(](chorus|verse|bridge|intro|outro|pre-chorus|hook|refrain)/i;
+
 /**
- * Split a raw lyrics blob into short candidate lines suitable as standalone
- * quotes: trimmed, deduped, non-empty, within the length cap, and filtered of
- * obvious section markers like "[Chorus]".
+ * Split a raw lyrics blob into positioned lines: trimmed, non-empty, free of
+ * section markers like "[Chorus]", within the length cap, and de-duplicated.
+ *
+ * `pos` counts every line that is actually sung — it is advanced before the length
+ * and duplicate filters, so it tracks the song rather than what we chose to keep.
+ * That is the whole point: a dropped line leaves a gap, and the passage builder
+ * reads a gap as "not adjacent" and stops there instead of splicing two distant
+ * lines into a quote that never existed.
+ *
+ * De-duplication has to stay. `lineId` hashes (band, song, line), so storing a
+ * repeated chorus line twice would collide on the primary key.
+ *
+ * Short lines are kept but marked `candidate: false`: they are poor matches on
+ * their own, yet dropping them entirely would punch holes through every chorus.
  */
-export function extractLines(raw: string, maxChars: number): string[] {
+export function extractLines(raw: string, maxChars: number): ExtractedLine[] {
   const seen = new Set<string>();
-  const out: string[] = [];
+  const out: ExtractedLine[] = [];
+  let pos = 0;
+
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (/^[\[(](chorus|verse|bridge|intro|outro|pre-chorus|hook|refrain)/i.test(line)) continue;
-    if (line.length < 12 || line.length > maxChars) continue; // too short to be interesting / too long to quote
+    if (SECTION_MARKER.test(line)) continue;
+
+    const at = pos++;
+    if (line.length > maxChars) continue; // too long to quote
+
     const key = line.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(line);
+
+    out.push({ line, pos: at, candidate: line.length >= MIN_CANDIDATE_CHARS });
   }
   return out;
 }
@@ -81,6 +115,10 @@ const SOURCES: Record<FetchResult["source"], (a: string, t: string) => Promise<s
  *
  * `maxChars` is required so callers pass the resolved (dashboard-tunable) value —
  * defaulting to the raw env var here would silently bypass the KV override.
+ *
+ * `force` re-fetches a song the cache says was tried recently. Needed when the
+ * extraction itself changed: the cache records that we asked, not what we kept, so
+ * without it a rebuild would skip every song and change nothing.
  */
 export async function fetchLines(
   env: Env,
@@ -88,12 +126,13 @@ export async function fetchLines(
   title: string,
   now: number,
   maxChars: number,
+  force = false,
 ): Promise<FetchResult | null> {
   for (const [name, fn] of Object.entries(SOURCES) as Array<
     [FetchResult["source"], (a: string, t: string) => Promise<string | null>]
   >) {
     const key = cacheKey(name, artist, title);
-    if (await isFetchCached(env, key, FETCH_TTL_SECONDS, now)) continue; // recently attempted
+    if (!force && (await isFetchCached(env, key, FETCH_TTL_SECONDS, now))) continue;
 
     // getJson never throws, so the attempt and its cache stamp are a flat pair.
     const raw = await fn(artist, title);
@@ -101,7 +140,9 @@ export async function fetchLines(
 
     if (raw) {
       const lines = extractLines(raw, maxChars);
-      if (lines.length > 0) return { source: name, lines };
+      // A song with no candidate lines is worth nothing to the matcher, and the
+      // context-only lines around them are worth nothing on their own.
+      if (lines.some((l) => l.candidate)) return { source: name, lines };
     }
   }
   return null;

@@ -69,6 +69,10 @@ export interface CorpusStats {
  * `tracksPerBand` keeps each run bounded so it fits comfortably in a cron
  * invocation and stays friendly to the upstream APIs.
  *
+ * `force` ignores the fetch cache. Use it after a change to extraction — the
+ * cache remembers that a song was fetched, not how it was parsed, so a plain
+ * rerun would skip every song it already has.
+ *
  * Line inserts are issued one D1 batch per song rather than one round trip per
  * line — the scan is dominated by network hops, and a full build is thousands of
  * lines. (A multi-row VALUES insert would be worse: D1 caps bound parameters at
@@ -77,14 +81,15 @@ export interface CorpusStats {
 export async function buildCorpus(
   env: Env,
   now: number,
-  opts: { maxBands?: number; tracksPerBand?: number } = {},
+  opts: { maxBands?: number; tracksPerBand?: number; force?: boolean } = {},
 ): Promise<CorpusStats> {
   const tracksPerBand = opts.tracksPerBand ?? 8;
   const selected = bands.slice(0, opts.maxBands ?? bands.length);
   let songsFetched = 0;
   let linesInserted = 0;
-  // Honour the dashboard-tunable snippet cap when harvesting candidate lines.
-  const { snippetMaxChars } = await loadSettings(env);
+  // Harvesting has its own cap: it bounds how long a stored line may be, which is
+  // a different question from how much of a song a post may quote.
+  const { lineMaxChars } = await loadSettings(env);
 
   for (const band of selected) {
     // The band upsert and the track lookup are independent.
@@ -96,18 +101,20 @@ export async function buildCorpus(
     const titles = resolved.slice(0, tracksPerBand);
 
     for (const title of titles) {
-      const result = await fetchLines(env, band.name, title, now, snippetMaxChars);
+      const result = await fetchLines(env, band.name, title, now, lineMaxChars, opts.force);
       if (!result) continue;
       const songId = await upsertSong(env, bandId, title, result.source, now);
       songsFetched++;
 
-      const inserts = result.lines.map((line) =>
+      const inserts = result.lines.map((l) =>
         lyricLineInsert(env, {
-          id: lineId(band.name, title, line),
+          id: lineId(band.name, title, l.line),
           song_id: songId,
           band_name: band.name,
           song_title: title,
-          line,
+          line: l.line,
+          pos: l.pos,
+          candidate: l.candidate,
         }),
       );
       if (inserts.length > 0) {

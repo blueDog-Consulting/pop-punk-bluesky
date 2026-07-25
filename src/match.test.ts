@@ -1,12 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { formatSnippet, matchLyric } from "./match";
+import { buildPassage, expandToPassage, formatSnippet, matchLyric, snippetBudget } from "./match";
 import type { Env } from "./env";
 
 describe("formatSnippet", () => {
   it("appends band + song attribution", () => {
     // Synthetic line — not real lyrics.
     const s = formatSnippet(
-      { line: "we drove around all night", band: "Example Band", song: "Sample Song" },
+      { text: "we drove around all night", band: "Example Band", song: "Sample Song" },
       150,
     );
     expect(s).toContain("we drove around all night");
@@ -16,17 +16,139 @@ describe("formatSnippet", () => {
 
   it("stays within the 300-grapheme Bluesky limit and truncates long lines", () => {
     const long = "a ".repeat(200).trim();
-    const s = formatSnippet({ line: long, band: "B", song: "S" }, 300);
+    const s = formatSnippet({ text: long, band: "B", song: "S" }, 300);
     expect([...s].length).toBeLessThanOrEqual(300);
     expect(s).toContain("…");
   });
 
   it("applies the tunable copyright cap when it is tighter than the post limit", () => {
     const long = "a ".repeat(200).trim();
-    const s = formatSnippet({ line: long, band: "B", song: "S" }, 50);
+    const s = formatSnippet({ text: long, band: "B", song: "S" }, 50);
     // The line itself is capped at 50; attribution is added on top.
     expect(s.split("\n")[0].length).toBeLessThanOrEqual(50);
     expect(s).toContain("…");
+  });
+});
+
+describe("buildPassage", () => {
+  // Synthetic lines — not real lyrics. Contiguous positions 0..4.
+  const song = [
+    { pos: 0, line: "we drove around all night" },
+    { pos: 1, line: "the radio was static" },
+    { pos: 2, line: "you said you were leaving" },
+    { pos: 3, line: "and I let you" },
+    { pos: 4, line: "the porch light stayed on" },
+  ];
+
+  const build = (matchPos: number, budget: number, maxLines = 6) =>
+    buildPassage(song, matchPos, { budget, maxLines });
+
+  it("grows backwards from the match, so the quote lands on the chosen line", () => {
+    const out = build(3, 200);
+    expect(out.split("\n").at(-1)).toBe("and I let you");
+    expect(out).toContain("we drove around all night");
+    // Budget was ample, but pos 4 is not taken — it would bury the chosen line.
+    expect(out).not.toContain("the porch light stayed on");
+  });
+
+  it("extends forwards only when the match has no lead-in to take", () => {
+    const out = build(0, 200).split("\n");
+    expect(out[0]).toBe("we drove around all night"); // nothing before pos 0
+    expect(out).toHaveLength(5); // so it filled forwards instead of quoting one line
+  });
+
+  it("never exceeds the budget, counting the newlines it adds", () => {
+    for (const budget of [26, 40, 60, 100]) {
+      const out = build(3, budget);
+      expect([...out].length).toBeLessThanOrEqual(budget);
+      expect(out).toContain("and I let you"); // the match survives every budget
+    }
+  });
+
+  it("honours maxLines even when the budget would allow more", () => {
+    expect(build(4, 500, 2).split("\n")).toHaveLength(2);
+    expect(build(4, 500, 1)).toBe("the porch light stayed on");
+  });
+
+  it("stops at a gap rather than splicing non-adjacent lines together", () => {
+    // pos 2 is missing: the extractor dropped a repeat there, so 1 and 3 are not
+    // adjacent in the song and quoting them as a run would invent a lyric.
+    const gapped = song.filter((l) => l.pos !== 2);
+    const out = buildPassage(gapped, 3, { budget: 500, maxLines: 6 });
+    expect(out).toBe("and I let you\nthe porch light stayed on");
+    expect(out).not.toContain("the radio was static");
+  });
+
+  it("returns the bare line when only the match fits", () => {
+    expect(build(2, 25)).toBe("you said you were leaving");
+  });
+
+  it("returns an over-long match unchanged, leaving truncation to formatSnippet", () => {
+    expect(build(2, 5)).toBe("you said you were leaving");
+  });
+
+  it("returns empty when the match position is absent", () => {
+    expect(buildPassage(song, 99, { budget: 500, maxLines: 6 })).toBe("");
+  });
+
+  it("produces a passage that formatSnippet keeps inside the platform limit", () => {
+    const band = "Example Band";
+    const song2 = "Sample Song";
+    const long = Array.from({ length: 20 }, (_, i) => ({ pos: i, line: "x".repeat(40) }));
+    const passage = buildPassage(long, 19, {
+      budget: snippetBudget(band, song2, 260),
+      maxLines: 6,
+    });
+    expect([...formatSnippet({ text: passage, band, song: song2 }, 260)].length).toBeLessThanOrEqual(
+      300,
+    );
+  });
+});
+
+describe("expandToPassage", () => {
+  // Synthetic lines — not real lyrics.
+  const rows = [
+    { line: "we drove around all night", pos: 0, match_pos: 2 },
+    { line: "the radio was static", pos: 1, match_pos: 2 },
+    { line: "you said you were leaving", pos: 2, match_pos: 2 },
+  ];
+
+  const settings = {
+    matchTopK: 25,
+    rerankTopN: 4,
+    snippetMaxChars: 260,
+    passageMaxLines: 6,
+    lineMaxChars: 150,
+  };
+
+  const envWith = (all: () => Promise<unknown>) =>
+    ({ DB: { prepare: () => ({ bind: () => ({ all }) }) } }) as unknown as Env;
+
+  const expand = (env: Env, s = settings) =>
+    expandToPassage(env, "L2", "you said you were leaving", "B", "S", s);
+
+  it("returns the lines leading up to the match", async () => {
+    const env = envWith(() => Promise.resolve({ results: rows }));
+    expect(await expand(env)).toBe(
+      "we drove around all night\nthe radio was static\nyou said you were leaving",
+    );
+  });
+
+  it("skips the query entirely when passages are turned off", async () => {
+    const all = vi.fn();
+    const out = await expand(envWith(all), { ...settings, passageMaxLines: 1 });
+    expect(out).toBe("you said you were leaving");
+    expect(all).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the bare line for a row with no stored position", async () => {
+    const env = envWith(() => Promise.resolve({ results: [] }));
+    expect(await expand(env)).toBe("you said you were leaving");
+  });
+
+  it("falls back to the bare line rather than losing the reply to a D1 error", async () => {
+    const env = envWith(() => Promise.reject(new Error("D1 down")));
+    expect(await expand(env)).toBe("you said you were leaving");
   });
 });
 
@@ -49,7 +171,13 @@ describe("matchLyric pipeline", () => {
   }
 
   // Settings are passed in explicitly — matchLyric no longer loads them itself.
-  const settings = { matchTopK: 25, rerankTopN: 2, snippetMaxChars: 150 };
+  const settings = {
+    matchTopK: 25,
+    rerankTopN: 2,
+    snippetMaxChars: 150,
+    passageMaxLines: 1, // passage expansion has its own tests below
+    lineMaxChars: 150,
+  };
   const noExclusions = new Set<string>();
 
   it("runs embed -> rerank -> pick and returns the LLM's choice from the shortlist", async () => {

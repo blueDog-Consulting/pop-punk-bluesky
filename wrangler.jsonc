@@ -35,8 +35,15 @@
     "MATCH_TOP_K": "25",
     // How many reranked candidates get handed to the LLM for the final pick.
     "RERANK_TOP_N": "4",
-    // Max grapheme length of a posted lyric snippet (kept short for copyright safety).
-    "SNIPPET_MAX_CHARS": "150"
+    // Max grapheme length of the whole quote in a post, attribution excluded
+    // (kept well under the platform limit for copyright safety).
+    "SNIPPET_MAX_CHARS": "260",
+    // Max lines a quote may span. The matched line plus the ones leading up to it,
+    // as long as they're adjacent in the song. Set to 1 for single-line quotes.
+    "PASSAGE_MAX_LINES": "8",
+    // Longest individual line kept when harvesting lyrics. Corpus-build only —
+    // changing it does nothing until the corpus is rebuilt.
+    "LINE_MAX_CHARS": "150"
   },
 
   "ai": { "binding": "AI" },

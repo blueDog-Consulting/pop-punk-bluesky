@@ -75,6 +75,8 @@ export interface LyricLineRow {
   line: string;
   char_len: number;
   embedded: number;
+  pos: number | null;
+  candidate: number;
 }
 
 /** Upsert and return the id in one round trip (see also analytics.startRun). */
@@ -110,23 +112,85 @@ export async function upsertSong(
  * A prepared insert for one lyric line. Returns the statement rather than running
  * it so callers can hand many to `env.DB.batch()` in a single round trip.
  * `char_len` is derived here so call sites don't carry it.
+ *
+ * Conflicts update `pos`/`candidate` instead of doing nothing, so a rebuild
+ * backfills ordering onto rows that predate it without disturbing `embedded` —
+ * re-embedding a line whose text hasn't changed would be pure waste.
  */
+export const LYRIC_LINE_INSERT_SQL = `INSERT INTO lyric_lines
+     (id, song_id, band_name, song_title, line, char_len, embedded, pos, candidate)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET pos = excluded.pos, candidate = excluded.candidate`;
+
 export function lyricLineInsert(
   env: Env,
-  row: Pick<LyricLineRow, "id" | "song_id" | "band_name" | "song_title" | "line">,
+  row: Pick<LyricLineRow, "id" | "song_id" | "band_name" | "song_title" | "line"> & {
+    pos: number;
+    candidate: boolean;
+  },
 ): D1PreparedStatement {
-  return env.DB.prepare(
-    `INSERT INTO lyric_lines (id, song_id, band_name, song_title, line, char_len, embedded)
-     VALUES (?, ?, ?, ?, ?, ?, 0)
-     ON CONFLICT(id) DO NOTHING`,
-  ).bind(row.id, row.song_id, row.band_name, row.song_title, row.line, row.line.length);
+  return env.DB.prepare(LYRIC_LINE_INSERT_SQL).bind(
+    row.id,
+    row.song_id,
+    row.band_name,
+    row.song_title,
+    row.line,
+    row.line.length,
+    row.pos,
+    row.candidate ? 1 : 0,
+  );
 }
 
+/** Lines awaiting a vector. Context-only lines are never embedded or matched. */
 export async function getUnembeddedLines(env: Env, limit: number): Promise<LyricLineRow[]> {
-  const res = await env.DB.prepare(`SELECT * FROM lyric_lines WHERE embedded = 0 LIMIT ?`)
+  const res = await env.DB.prepare(
+    `SELECT * FROM lyric_lines WHERE embedded = 0 AND candidate = 1 LIMIT ?`,
+  )
     .bind(limit)
     .all<LyricLineRow>();
   return res.results ?? [];
+}
+
+export interface PassageContext {
+  /** Position of the matched line itself, or null if this row predates ordering. */
+  matchPos: number | null;
+  lines: Array<{ line: string; pos: number }>;
+}
+
+/**
+ * The matched line plus its neighbours in the same song, for building a passage.
+ *
+ * One query, resolved by joining the table to itself on the match's id: the window
+ * is a range scan over (song_id, pos). Downvoted lines are excluded here, at the
+ * source, so a retired line can't reappear as someone else's context — the same
+ * rule `getRandomLyricLines` applies, for the same reason.
+ *
+ * Returns `matchPos: null` for a line stored before positions existed; the caller
+ * degrades to quoting that line alone.
+ */
+export const PASSAGE_CONTEXT_SQL = `SELECT n.line AS line, n.pos AS pos, m.pos AS match_pos
+       FROM lyric_lines m
+       JOIN lyric_lines n ON n.song_id = m.song_id
+      WHERE m.id = ?
+        AND m.pos IS NOT NULL
+        AND n.pos BETWEEN m.pos - ? AND m.pos + ?
+        AND n.id NOT IN (${DOWNVOTED_LINE_IDS_SQL})
+      ORDER BY n.pos`;
+
+export async function getPassageContext(
+  env: Env,
+  lineId: string,
+  window: number,
+): Promise<PassageContext> {
+  const res = await env.DB.prepare(PASSAGE_CONTEXT_SQL)
+    .bind(lineId, window, window)
+    .all<{ line: string; pos: number; match_pos: number }>();
+
+  const rows = res.results ?? [];
+  return {
+    matchPos: rows[0]?.match_pos ?? null,
+    lines: rows.map((r) => ({ line: r.line, pos: r.pos })),
+  };
 }
 
 /**
@@ -158,7 +222,7 @@ export async function getRandomLyricLines(env: Env, limit = 16): Promise<LyricLi
   const n = Math.max(1, limit);
   const sql = (cmp: string) =>
     `SELECT * FROM lyric_lines
-     WHERE embedded = 1 AND id ${cmp} ? AND id NOT IN (${DOWNVOTED_LINE_IDS_SQL})
+     WHERE embedded = 1 AND candidate = 1 AND id ${cmp} ? AND id NOT IN (${DOWNVOTED_LINE_IDS_SQL})
      ORDER BY id LIMIT ?`;
 
   // Random 8-hex-digit cursor, matching the id prefix format.
@@ -175,8 +239,15 @@ export async function getRandomLyricLines(env: Env, limit = 16): Promise<LyricLi
   return [...rows, ...(rest.results ?? [])];
 }
 
+/**
+ * Size of the matchable corpus. Counts candidates only — context-only lines exist
+ * to pad passages, so including them would inflate the number without the bot
+ * having gained anything new to say.
+ */
 export async function countLyricLines(env: Env): Promise<number> {
-  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM lyric_lines`).first<{ n: number }>();
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM lyric_lines WHERE candidate = 1`,
+  ).first<{ n: number }>();
   return row?.n ?? 0;
 }
 

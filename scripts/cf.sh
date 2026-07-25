@@ -228,9 +228,48 @@ cmd_provision() {
 
 cmd_schema() {
   banner
-  confirm "Apply $SCHEMA_FILE to remote D1 '$D1_NAME' in ${ACCOUNT_LABEL}?"
+  confirm "Apply migrations + $SCHEMA_FILE to remote D1 '$D1_NAME' in ${ACCOUNT_LABEL}?"
+  # Migrations first: schema.sql indexes the columns they add, so the reverse order
+  # fails with "no such column" on any database that already exists.
+  run_migrations
   wr d1 execute "$D1_NAME" --file="./$SCHEMA_FILE" --remote
   ok "schema applied"
+}
+
+# Bring an already-created table up to date. schema.sql is all CREATE TABLE IF NOT
+# EXISTS, so it builds a database from scratch but cannot add a column to a
+# deployed one.
+#
+# SQLite has no ADD COLUMN IF NOT EXISTS, so "already applied" is read off the
+# error instead. Two errors mean there is nothing to do, and both are expected:
+#
+#   duplicate column name  — this migration already ran
+#   no such table          — fresh database; schema.sql is about to create the
+#                            table with these columns already in it
+#
+# That reading is only sound because each file holds exactly one ADD COLUMN; see
+# migrations/README.md.
+run_migrations() {
+  local f name out
+  shopt -s nullglob
+  for f in migrations/*.sql; do
+    name="$(basename "$f")"
+    if out=$(wr d1 execute "$D1_NAME" --file="./$f" --remote 2>&1); then
+      ok "migration $name applied"
+    elif grep -qiE "duplicate column name|no such table" <<<"$out"; then
+      info "migration $name — nothing to do"
+    else
+      echo "$out" >&2
+      die "migration $name failed"
+    fi
+  done
+  shopt -u nullglob
+}
+
+cmd_migrate() {
+  banner
+  confirm "Apply migrations to remote D1 '$D1_NAME' in ${ACCOUNT_LABEL}?"
+  run_migrations
 }
 
 cmd_secrets() {
@@ -274,12 +313,14 @@ cmd_deploy() {
   ok "deployed"
 }
 
-# seed [URL] [maxBands] [tracksPerBand]
+# seed [--force] [URL] [maxBands] [tracksPerBand]
 #
 # An explicit URL wins; auto-detection is only a convenience, so a failure to
 # sniff the deployed hostname must not override an argument the caller gave.
 cmd_seed() {
   banner
+  local force=""
+  if [[ "${1:-}" == "--force" ]]; then force=1; shift; fi
   local host="${1:-}" bands="${2:-}" tracks="${3:-}" key qs
 
   if [[ -z "$host" ]]; then
@@ -297,6 +338,9 @@ cmd_seed() {
   qs=""
   [[ -n "$bands" ]] && qs="$qs&maxBands=$bands"
   [[ -n "$tracks" ]] && qs="$qs&tracksPerBand=$tracks"
+  # --force re-fetches songs the cache says were tried recently. Needed after an
+  # extraction change, since the cache records the request, not the parse.
+  [[ -n "$force" ]] && qs="$qs&force=1"
 
   info "building corpus${qs:+ (${qs#&})}"
   call_route "$host/run/build-corpus?key=$key$qs" "build-corpus"
@@ -348,11 +392,13 @@ ${B}Account-pinned wrangler wrapper${RST}
 ${B}Commands${RST}
   whoami      Verify the token and list this account's KV / D1 / Vectorize resources
   provision   Create KV + D1 + Vectorize, and write their ids into $WRANGLER_CONFIG
-  schema      Apply $SCHEMA_FILE to the remote D1 database
+  schema      Apply $SCHEMA_FILE + migrations to the remote D1 database
+  migrate     Apply migrations/*.sql only (adds columns to an existing database)
   secrets     Set the Worker secrets (${SECRET_NAMES[*]})
   deploy      Typecheck, test, then deploy
-  seed [URL] [maxBands] [tracksPerBand]
+  seed [--force] [URL] [maxBands] [tracksPerBand]
               Build the corpus and embed it. Start small: seed <url> 3 3
+              --force re-fetches cached songs (needed after an extraction change)
   tail        Stream live logs
   run ...     Any other wrangler command, with this account pinned
   help        This message
@@ -396,6 +442,7 @@ case "$COMMAND" in
   whoami)    load_credentials; verify_account; cmd_whoami ;;
   provision) load_credentials; verify_account; cmd_provision ;;
   schema)    load_credentials; verify_account; cmd_schema ;;
+  migrate)   load_credentials; verify_account; cmd_migrate ;;
   secrets)   load_credentials; verify_account; cmd_secrets ;;
   deploy)    load_credentials; verify_account; cmd_deploy "$@" ;;
   seed)      load_credentials; verify_account; cmd_seed "$@" ;;

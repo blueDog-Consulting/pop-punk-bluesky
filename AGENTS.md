@@ -17,8 +17,16 @@ This is the most important constraint in the project. **Do not weaken it without
 
 - Full song lyrics are copyrighted; major lyrics sites forbid scraping. This project fetches from
   **ToS-permissible APIs only** — LRCLIB (primary) and lyrics.ovh (fallback) — never HTML scraping.
-- Only **short, attributed snippets** are ever posted (`SNIPPET_MAX_CHARS`, default 150; hard-capped again at
-  Bluesky's 300-grapheme limit), always credited as the line followed by an em-dash, band, and song.
+- Only **short, attributed snippets** are ever posted (`SNIPPET_MAX_CHARS`, default 260; hard-capped again at
+  Bluesky's 300-grapheme limit), always credited with an em-dash, band, and song.
+- A post may quote a **contiguous passage** of up to `PASSAGE_MAX_LINES` (default 8) lines, not just one.
+  This was a deliberate widening, requested for reply quality — a single line often lands without context.
+  It is bounded by three limits at once: line count, `SNIPPET_MAX_CHARS`, and the platform's 300 graphemes.
+  **Don't raise those bounds without being asked.** Setting `PASSAGE_MAX_LINES` to 1 restores the old
+  one-line behaviour from the dashboard, with no redeploy.
+- Because passages need adjacency, D1 now stores **more of each song** than the matchable lines alone
+  (context-only rows, `candidate = 0`). That's a real change in what's held at rest — it is still internal,
+  still never re-posted wholesale, and Vectorize still only indexes candidates.
 - Lyric lines are stored internally (D1 + Vectorize) **only to power matching** — never re-post full lyrics.
 - **Never commit lyric text to the repo.** `data/bands.json` holds band *names* only; all lyric content is
   fetched at runtime into D1/Vectorize (which are not in git). Do not hardcode lyrics in source, tests, or
@@ -43,9 +51,10 @@ Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 ### Data flow
 
 ```
-reply:   @mention -> embed post -> Vectorize topK -> rerank to topN -> LLM picks -> reply w/ attribution
-post:    cron -> random corpus line (recent-use dedupe) -> original post
-corpus:  cron -> MusicBrainz track titles -> lyrics API -> short lines -> embed -> Vectorize + D1
+reply:   @mention -> embed post -> Vectorize topK -> rerank to topN -> LLM picks
+                  -> expand to passage -> reply w/ attribution
+post:    cron -> random corpus line (recent-use dedupe) -> expand to passage -> original post
+corpus:  cron -> MusicBrainz track titles -> lyrics API -> positioned lines -> embed -> Vectorize + D1
 ```
 
 Retrieval is two-stage on purpose: wide vector recall (`MATCH_TOP_K`), then a cross-encoder
@@ -89,7 +98,7 @@ pathology, slightly cheaper).
 | `src/env.ts` | `Env` interface + `isDryRun`/`snippetMaxChars`/`matchTopK` helpers |
 | `src/bluesky.ts` | Auth (session cached in KV, auto-refresh on 401), `post`/`reply` w/ richtext facets, `listMentions` |
 | `src/ai.ts` | `embed`/`embedMany`, `rerank`, `pickBestLyric` (+ `parseChoice`) |
-| `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick) + `formatSnippet` |
+| `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick), `buildPassage`, `formatSnippet` |
 | `src/analytics.ts` | `recordPost`/`startRun`/`finishRun`, `setVote`, dashboard queries, `bskyUrl` |
 | `src/dashboard.ts` | `renderDashboard` — server-rendered HTML, inline CSS/JS |
 | `src/settings.ts` | `loadSettings`/`saveSettings` — KV overrides over env defaults |
@@ -97,6 +106,7 @@ pathology, slightly cheaper).
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
 | `src/lyrics/corpus.ts` | `buildCorpus`, `embedPending`, `lineId` |
+| `migrations/*.sql` | One `ADD COLUMN` per file; `schema.sql` can't alter a deployed table |
 | `src/state.ts` | KV session/cursor/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
 | `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / secrets / deploy / seed) |
@@ -138,6 +148,19 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   it, so a new tunable is one `SPEC` entry plus a `wrangler.jsonc` var. `env.ts` deliberately does **not**
   export accessors for these; read them via `loadSettings(env)` / `resolveSettings(env)`. Resolve **once per
   run** and thread them down (see `handleMentions`), not per item.
+- **A gap in `pos` means "not adjacent", and must never be bridged.** `extractLines` advances `pos` for
+  every sung line but drops some of them (repeats, over-long ones), so stored positions have holes.
+  `buildPassage` stops at the first missing position. Bridging a hole would stitch two distant lines into a
+  quote that was never sung — the one bug in this feature that puts words in a band's mouth, so the gap
+  check is load-bearing, not defensive. `extractLines` must keep advancing `pos` before its filters.
+- **De-duplication in `extractLines` is a correctness constraint, not a nicety.** `lineId` hashes
+  (band, song, line), so keeping a repeated chorus line twice would collide on the primary key.
+- **Passages grow backwards.** The quote should land on the line the matcher chose; filling the budget
+  forwards would bury it mid-quote. Forward growth is a fallback for a match with no lead-in.
+- **Schema changes need a `migrations/*.sql` file as well as a `schema.sql` edit.** `schema.sql` is all
+  `CREATE TABLE IF NOT EXISTS`, so it cannot alter a deployed table. One `ADD COLUMN` per file — `cf.sh`
+  reads `duplicate column name` / `no such table` as "nothing to do", and that is only sound with one
+  statement per file. Migrations run *before* `schema.sql`, since `schema.sql` indexes what they add.
 - **`formatSnippet` and `fetchLines` take `maxChars` as a required argument.** No default — a default would
   silently disable the copyright cap for any caller that forgot it.
 - **Analytics must never break the work.** `startRun`/`finishRun`/`getDownvotedLineIds` all swallow errors by
@@ -147,8 +170,10 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   `MentionNotification` shape the poller produces. Don't fork a second path for manual replies — the safety
   filter, snippet cap, DRY_RUN gate and analytics recording all live on this one.
 - **A 👎 is functional, not decorative.** Line eligibility is enforced at the source: `getRandomLyricLines`
-  excludes downvoted lines **in SQL**, so any future line consumer inherits the filter. `matchLyric` also
-  filters its Vectorize results — that one is unavoidable, since Vectorize can't express the predicate.
+  and `getPassageContext` exclude downvoted lines **in SQL**, so any future line consumer inherits the
+  filter. `matchLyric` also filters its Vectorize results — that one is unavoidable, since Vectorize can't
+  express the predicate. A downvoted line is excluded as *context* too, not just as the headline: "a 👎
+  retires the line" is a simpler promise to keep than one with an exception in it.
 - **Run bookkeeping goes through `withRun(env, kind, trigger, fn)`.** Cron and the manual `/run/*` path both
   use it, so run accounting can't drift between them. `JOBS` in `index.ts` is the one definition of what each
   job does and which cron fires it.

@@ -220,6 +220,7 @@ async function runAction(action: string, env: Env, url: URL): Promise<unknown> {
       return buildCorpus(env, nowSeconds(), {
         maxBands: intParam(url, "maxBands"),
         tracksPerBand: intParam(url, "tracksPerBand"),
+        force: url.searchParams.get("force") === "1",
       });
     case "embed":
       return { embedded: await embedPending(env) };

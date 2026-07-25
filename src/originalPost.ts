@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { post } from "./bluesky";
-import { formatSnippet } from "./match";
+import { expandToPassage, formatSnippet } from "./match";
 import { getRandomLyricLines, wasRecentlyPosted, markRecentlyPosted } from "./state";
 import { recordPost } from "./analytics";
 import { loadSettings } from "./settings";
@@ -23,8 +23,17 @@ export async function publishOriginal(env: Env, candidates = 16): Promise<string
   for (const row of rows) {
     if (await wasRecentlyPosted(env, row.id)) continue;
 
+    // Originals quote a passage too — same helper, so the two paths can't drift.
+    const text = await expandToPassage(
+      env,
+      row.id,
+      row.line,
+      row.band_name,
+      row.song_title,
+      settings,
+    );
     const snippet = formatSnippet(
-      { line: row.line, band: row.band_name, song: row.song_title },
+      { text, band: row.band_name, song: row.song_title },
       settings.snippetMaxChars,
     );
     const ref = await post(env, snippet);

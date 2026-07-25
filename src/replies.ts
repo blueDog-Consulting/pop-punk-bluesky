@@ -112,7 +112,10 @@ export async function replyToPost(
   const match = await matchLyric(env, text, settings, exclude);
   if (!match) return { replied: false, reason: "no-match" };
 
-  const snippet = formatSnippet(match, settings.snippetMaxChars);
+  const snippet = formatSnippet(
+    { text: match.text, band: match.band, song: match.song },
+    settings.snippetMaxChars,
+  );
   const ref = await reply(env, snippet, { root: m.root, parent: m.parent });
 
   await recordPost(env, {

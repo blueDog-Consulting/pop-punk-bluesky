@@ -86,7 +86,13 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     summary,
     posts: [post()],
     runs: [run],
-    settings: { matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 },
+    settings: {
+      matchTopK: 25,
+      rerankTopN: 4,
+      snippetMaxChars: 260,
+      passageMaxLines: 6,
+      lineMaxChars: 150,
+    },
     overridden: ["rerankTopN"],
     bands: [{ band: "Example Band", posts: 3, up: 2, down: 1 }],
     filter: {},
@@ -150,7 +156,8 @@ describe("renderDashboard", () => {
     expect(html).toMatch(/id="rerankTopN"[^>]*min="1"[^>]*max="20"/);
     expect(html).toContain("1–20 · lines the LLM picks from");
     expect(html).toMatch(/id="matchTopK"[^>]*min="1"[^>]*max="50"/);
-    expect(html).toContain("40–280 · keep short for copyright");
+    expect(html).toContain("40–280 · total quote length posted");
+    expect(html).toMatch(/id="passageMaxLines"[^>]*min="1"[^>]*max="12"/);
   });
 
   it("escapes untrusted post content", () => {

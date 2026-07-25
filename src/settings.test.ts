@@ -11,11 +11,25 @@ function envWith(stored: Record<string, number> | null) {
       MATCH_TOP_K: "25",
       RERANK_TOP_N: "4",
       SNIPPET_MAX_CHARS: "150",
+      PASSAGE_MAX_LINES: "8",
+      LINE_MAX_CHARS: "150",
     } as unknown as Env,
     put,
     get,
   };
 }
+
+/**
+ * What `envWith`'s vars parse to. Assertions spread this instead of respelling the
+ * whole object, so adding a SPEC entry is one edit here rather than seven failures.
+ */
+const ENV_DEFAULTS = {
+  matchTopK: 25,
+  rerankTopN: 4,
+  snippetMaxChars: 150,
+  passageMaxLines: 8,
+  lineMaxChars: 150,
+};
 
 describe("clamp", () => {
   it("clamps into range and truncates", () => {
@@ -37,19 +51,19 @@ describe("clamp", () => {
 describe("defaults", () => {
   it("reads env vars", () => {
     const { env } = envWith(null);
-    expect(defaults(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+    expect(defaults(env)).toEqual(ENV_DEFAULTS);
   });
 });
 
 describe("loadSettings", () => {
   it("returns env defaults when nothing is stored", async () => {
     const { env } = envWith(null);
-    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+    expect(await loadSettings(env)).toEqual(ENV_DEFAULTS);
   });
 
   it("applies stored overrides on top of defaults", async () => {
     const { env } = envWith({ rerankTopN: 8 });
-    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 8, snippetMaxChars: 150 });
+    expect(await loadSettings(env)).toEqual({ ...ENV_DEFAULTS, rerankTopN: 8 });
   });
 
   it("clamps out-of-range stored values", async () => {
@@ -59,13 +73,13 @@ describe("loadSettings", () => {
 
   it("ignores unknown stored keys", async () => {
     const { env } = envWith({ somethingElse: 5 } as unknown as Record<string, number>);
-    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+    expect(await loadSettings(env)).toEqual(ENV_DEFAULTS);
   });
 
   it("falls back to defaults if KV read throws", async () => {
     const { env } = envWith(null);
     (env.STATE.get as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("kv down"));
-    expect(await loadSettings(env)).toEqual({ matchTopK: 25, rerankTopN: 4, snippetMaxChars: 150 });
+    expect(await loadSettings(env)).toEqual(ENV_DEFAULTS);
   });
 });
 
@@ -94,7 +108,7 @@ describe("saveSettings", () => {
   it("returns the effective result without re-reading KV after the write", async () => {
     const { env, get } = envWith({ matchTopK: 40 });
     const res = await saveSettings(env, { rerankTopN: 6 });
-    expect(res.settings).toEqual({ matchTopK: 40, rerankTopN: 6, snippetMaxChars: 150 });
+    expect(res.settings).toEqual({ ...ENV_DEFAULTS, matchTopK: 40, rerankTopN: 6 });
     expect(res.overridden.sort()).toEqual(["matchTopK", "rerankTopN"]);
     // One read (the merge base) — no read-after-write.
     expect(get).toHaveBeenCalledTimes(1);
@@ -105,7 +119,7 @@ describe("resolveSettings", () => {
   it("returns settings and overridden keys from a single KV read", async () => {
     const { env, get } = envWith({ rerankTopN: 8 });
     const res = await resolveSettings(env);
-    expect(res.settings).toEqual({ matchTopK: 25, rerankTopN: 8, snippetMaxChars: 150 });
+    expect(res.settings).toEqual({ ...ENV_DEFAULTS, rerankTopN: 8 });
     expect(res.overridden).toEqual(["rerankTopN"]);
     expect(get).toHaveBeenCalledTimes(1);
   });

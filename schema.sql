@@ -18,19 +18,35 @@ CREATE TABLE IF NOT EXISTS songs (
   UNIQUE (band_id, title)
 );
 
--- One short candidate line per row. Kept internal; used to build the Vectorize index.
+-- One short line per row. Kept internal; used to build the Vectorize index and to
+-- reconstruct the few lines around a match.
+--
+-- `pos` is the line's ordinal in the song's sung-line sequence, and it is what makes
+-- multi-line passages possible: two rows may only be quoted together when their pos
+-- values are consecutive. Extraction drops some lines (repeats, over-long ones), which
+-- leaves gaps on purpose — a gap means "these two lines are not adjacent in the song",
+-- so refusing to bridge it is what stops the bot misquoting.
+--
+-- `candidate` splits the two jobs a row can have. Every stored line can serve as
+-- passage context; only candidates are embedded, matched against, and quoted as the
+-- headline of a post. Short interjections are stored (so they don't punch holes in
+-- passages) but are not interesting enough to match on alone.
 CREATE TABLE IF NOT EXISTS lyric_lines (
   id            TEXT PRIMARY KEY,             -- stable hash id, also the Vectorize vector id
   song_id       INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
   band_name     TEXT NOT NULL,
   song_title    TEXT NOT NULL,
-  line          TEXT NOT NULL,                -- a single short line (<= SNIPPET_MAX_CHARS)
+  line          TEXT NOT NULL,                -- a single short line (<= LINE_MAX_CHARS)
   char_len      INTEGER NOT NULL,
-  embedded      INTEGER NOT NULL DEFAULT 0    -- 1 once upserted into Vectorize
+  embedded      INTEGER NOT NULL DEFAULT 0,   -- 1 once upserted into Vectorize
+  pos           INTEGER,                      -- ordinal within the song; NULL = pre-passage row
+  candidate     INTEGER NOT NULL DEFAULT 1    -- 1 if eligible to be matched/quoted on its own
 );
 
 CREATE INDEX IF NOT EXISTS idx_lyric_lines_song ON lyric_lines(song_id);
-CREATE INDEX IF NOT EXISTS idx_lyric_lines_embedded ON lyric_lines(embedded);
+CREATE INDEX IF NOT EXISTS idx_lyric_lines_embedded ON lyric_lines(embedded, candidate);
+-- Serves the passage window: neighbours of a match are a range scan on (song_id, pos).
+CREATE INDEX IF NOT EXISTS idx_lyric_lines_pos ON lyric_lines(song_id, pos);
 
 -- Cache of raw API responses keyed by "source:artist:title" so refreshes are cheap
 -- and rate-limit friendly. Cleared/expired by fetched_at.
