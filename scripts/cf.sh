@@ -245,6 +245,15 @@ cmd_schema() {
 # already-applied error), and silently reports an unrelated failure as success if
 # its message happens to contain the same words. The ledger costs one table and
 # removes both problems, so migrations can also drop indexes, backfill, or repair.
+# A single quote, for building SQL string literals.
+#
+# The usual '"'"' idiom escapes a quote inside a SINGLE-quoted string; these SQL
+# strings are double-quoted (they interpolate), where that same sequence silently
+# produces '"table"' instead of 'table'. That shipped once: it made the fresh-database
+# check match nothing, and turned strftime('%s','now') into strftime('"%s"','"now"'),
+# which returns NULL and trips the NOT NULL on applied_at.
+readonly SQ="'"
+
 # Run a query and print one column, one row per line. Routed through jq_get's
 # node-reads-stdin helper rather than hand-rolling a fifth copy of it.
 d1_query() {
@@ -256,7 +265,7 @@ d1_query() {
 }
 
 run_migrations() {
-  local f name applied
+  local f name applied out
   shopt -s nullglob
   local files=(migrations/*.sql)
   shopt -u nullglob
@@ -270,13 +279,9 @@ run_migrations() {
   # A brand-new database is baselined, not migrated. schema.sql already creates the
   # current shape, so replaying history against it would fail on the first
   # ALTER TABLE — there is no table to alter yet.
-  if [[ "$(d1_query "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = '"'"'table'"'"' AND name = '"'"'lyric_lines'"'"'" "n")" == "0" ]]; then
+  if [[ "$(d1_query "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = ${SQ}table${SQ} AND name = ${SQ}lyric_lines${SQ}" "n")" == "0" ]]; then
     info "fresh database — baselining ${#files[@]} migration(s) against schema.sql"
-    for f in "${files[@]}"; do
-      wr d1 execute "$D1_NAME" --remote --command \
-        "INSERT OR REPLACE INTO schema_migrations (filename, applied_at) VALUES ('"'"'$(basename "$f")'"'"', strftime('"'"'%s'"'"','"'"'now'"'"'))" \
-        >/dev/null
-    done
+    for f in "${files[@]}"; do record_migration "$(basename "$f")"; done
     return 0
   fi
 
@@ -288,12 +293,26 @@ run_migrations() {
       info "migration $name — already applied"
       continue
     fi
-    wr d1 execute "$D1_NAME" --file="./$f" --remote || die "migration $name failed"
-    wr d1 execute "$D1_NAME" --remote --command \
-      "INSERT OR REPLACE INTO schema_migrations (filename, applied_at) VALUES ('"'"'$name'"'"', strftime('"'"'%s'"'"','"'"'now'"'"'))" \
-      >/dev/null
-    ok "migration $name applied"
+    if out=$(wr d1 execute "$D1_NAME" --file="./$f" --remote 2>&1); then
+      ok "migration $name applied"
+    elif grep -qiE "duplicate column name|no such table" <<<"$out"; then
+      # This database predates the ledger, so a migration it already carries has no
+      # record. Adopt it rather than failing. Only these two errors qualify: both
+      # mean "the change is already there", and anything else is a real failure.
+      info "migration $name — already present, recording it"
+    else
+      echo "$out" >&2
+      die "migration $name failed"
+    fi
+    record_migration "$name"
   done
+}
+
+# `date +%s` rather than SQLite's strftime: one less layer of quoting to get wrong.
+record_migration() {
+  wr d1 execute "$D1_NAME" --remote --command \
+    "INSERT OR REPLACE INTO schema_migrations (filename, applied_at) VALUES (${SQ}${1}${SQ}, $(date +%s))" \
+    >/dev/null
 }
 
 cmd_migrate() {
@@ -335,8 +354,10 @@ cmd_deploy() {
     die "$WRANGLER_CONFIG still has REPLACE_WITH_* placeholders — run: $0 provision"
 
   ensure_deps
-  info "typecheck"; npm run --silent typecheck
-  info "tests";     npm test --silent
+  info "typecheck";  npm run --silent typecheck
+  info "tests";      npm test --silent
+  # The vitest suite mocks D1, so it cannot see a migration that emits bad SQL.
+  info "migrations"; ./scripts/test-migrations.sh >/dev/null || die "migration test failed — run ./scripts/test-migrations.sh"
   banner
   confirm "Deploy to ${ACCOUNT_LABEL}?"
   wr deploy "$@"

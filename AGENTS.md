@@ -116,6 +116,7 @@ pathology, slightly cheaper).
 ```bash
 npm install
 npm test          # vitest run (one-shot; do NOT rely on the vitest UI server)
+npm run test:migrations  # runs cf.sh's real migration runner against real SQLite
 npm run typecheck # tsc --noEmit — must stay clean
 npm run dev       # wrangler dev (local D1/Vectorize/KV)
 npm run deploy    # ./scripts/cf.sh deploy
@@ -162,6 +163,13 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   `schema_migrations` ledger, so a migration can be any SQL; a fresh database is *baselined* rather than
   migrated. Migrations run **before** `schema.sql`, since `schema.sql` indexes what they add. Never edit or
   renumber an applied file — the ledger keys on the filename. See `migrations/README.md`.
+- **SQL built in shell needs `${SQ}` for its quotes, and `scripts/test-migrations.sh` to prove it.** The
+  `'"'"'` idiom escapes a quote inside a *single*-quoted string; these SQL strings are double-quoted, where
+  the same sequence silently yields `'"table"'`. That shipped: it made the fresh-database check match
+  nothing and turned `strftime('%s','now')` into NULL. Nothing else in the repo can catch it — vitest mocks
+  D1 and `bash -n` only checks syntax — so the test sources the **real** `run_migrations` out of `cf.sh` and
+  runs it against real SQLite. It asserts a fresh, a pre-passage, a pre-ledger and a re-run database all
+  converge on one schema. `cf.sh deploy` gates on it.
 - **`formatSnippet` and `fetchLines` take `maxChars` as a required argument.** No default — a default would
   silently disable the copyright cap for any caller that forgot it.
 - **Analytics must never break the work.** Every write in `analytics.ts` goes through `bestEffort()` — the

@@ -8,6 +8,7 @@
     "dev": "wrangler dev",
     "deploy": "./scripts/cf.sh deploy",
     "test": "vitest run",
+    "test:migrations": "./scripts/test-migrations.sh",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "db:apply": "./scripts/cf.sh schema",

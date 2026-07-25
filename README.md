@@ -241,6 +241,7 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 
 ```bash
 npm test          # vitest unit tests
+npm run test:migrations  # migration runner against real SQLite
 npm run typecheck # tsc --noEmit
 npm run dev       # wrangler dev (local, no account needed)
 npm run deploy    # ./scripts/cf.sh deploy
