@@ -288,12 +288,40 @@ cmd_seed() {
   [[ -n "$tracks" ]] && qs="$qs&tracksPerBand=$tracks"
 
   info "building corpus${qs:+ (${qs#&})}"
-  curl -fsS "$host/run/build-corpus?key=$key$qs" || die "build-corpus failed"
-  echo
+  call_route "$host/run/build-corpus?key=$key$qs" "build-corpus"
   info "embedding"
-  curl -fsS "$host/run/embed?key=$key" || die "embed failed"
-  echo
+  call_route "$host/run/embed?key=$key" "embed"
   ok "seeded — dashboard: $host/dashboard?key=<your key>"
+}
+
+# GET a guarded route, printing the Worker's response body on failure.
+# `curl -f` is deliberately avoided: it suppresses the body, which is where the
+# Worker explains itself (e.g. {"error":"unauthorized"}).
+call_route() {
+  local url="$1" label="$2" out code body
+  set +e
+  out="$(curl -sS -w $'\n%{http_code}' "$url" 2>&1)"
+  local rc=$?
+  set -e
+  if (( rc != 0 )); then
+    die "$label: could not reach the Worker (curl exit $rc)
+  ${out}"
+  fi
+
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  printf '%s\n' "$body"
+
+  case "$code" in
+    2*) return 0 ;;
+    401) die "$label: HTTP 401 — the Worker rejected MANUAL_TRIGGER_KEY.
+  The key in $LOADED_FROM must match the secret deployed to the Worker.
+  Check whether it is set at all:
+    $0 run secret list
+  If it is missing, or differs, (re)set it:
+    $0 secrets" ;;
+    *) die "$label: HTTP $code" ;;
+  esac
 }
 
 cmd_tail() { banner; wr tail "$@"; }
