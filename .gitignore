@@ -6,3 +6,7 @@ dist/
 .DS_Store
 .vitest/
 coverage/
+
+# Cloudflare account profiles — real tokens live here, only the example is tracked.
+.cloudflare/*
+!.cloudflare/example.env
