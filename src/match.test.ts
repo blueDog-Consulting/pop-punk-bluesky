@@ -125,7 +125,7 @@ describe("expandToPassage", () => {
     ({ DB: { prepare: () => ({ bind: () => ({ all }) }) } }) as unknown as Env;
 
   const expand = (env: Env, s = settings) =>
-    expandToPassage(env, "L2", "you said you were leaving", "B", "S", s);
+    expandToPassage(env, { id: "L2", line: "you said you were leaving", band: "B", song: "S" }, s);
 
   it("returns the lines leading up to the match", async () => {
     const env = envWith(() => Promise.resolve({ results: rows }));

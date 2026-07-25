@@ -1,5 +1,5 @@
 import type { Env } from "./../env";
-import { isFetchCached, setFetchCached } from "./../state";
+import { fetchCachedInsert } from "./../state";
 
 // Fetch lyrics for a known (artist, title) from ToS-permissible lyrics APIs and
 // return only SHORT candidate lines. We never store or expose full lyrics — the
@@ -14,7 +14,7 @@ import { isFetchCached, setFetchCached } from "./../state";
 const USER_AGENT = "pop-punk-bluesky/0.1 (+https://github.com/jerdog/pop-punk-bluesky)";
 
 // Refetch a given (source, artist, title) at most this often.
-const FETCH_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+export const FETCH_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
 /** GET a JSON document, returning null for any non-OK or unparseable response. */
 export async function getJson<T>(url: string): Promise<T | null> {
@@ -39,9 +39,13 @@ export interface ExtractedLine {
   candidate: boolean;
 }
 
+export type LyricSource = (typeof SOURCES)[number]["name"];
+
 export interface FetchResult {
-  source: "lrclib" | "lyrics.ovh";
+  source: LyricSource;
   lines: ExtractedLine[];
+  /** Cache stamps for the sources tried, for the caller to flush in its batch. */
+  stamps: D1PreparedStatement[];
 }
 
 const cacheKey = (source: string, artist: string, title: string) =>
@@ -104,10 +108,11 @@ async function fetchFromLyricsOvh(artist: string, title: string): Promise<string
   return body?.lyrics ?? null;
 }
 
-const SOURCES: Record<FetchResult["source"], (a: string, t: string) => Promise<string | null>> = {
-  lrclib: fetchFromLrclib,
-  "lyrics.ovh": fetchFromLyricsOvh,
-};
+/** Tried in order — LRCLIB first. Order is structural here, not a property of key order. */
+const SOURCES = [
+  { name: "lrclib", fetch: fetchFromLrclib },
+  { name: "lyrics.ovh", fetch: fetchFromLyricsOvh },
+] as const;
 
 /**
  * Fetch short candidate lines for one song. Tries LRCLIB first, then lyrics.ovh.
@@ -119,6 +124,10 @@ const SOURCES: Record<FetchResult["source"], (a: string, t: string) => Promise<s
  * `force` re-fetches a song the cache says was tried recently. Needed when the
  * extraction itself changed: the cache records that we asked, not what we kept, so
  * without it a rebuild would skip every song and change nothing.
+ *
+ * `fresh` is the set of still-valid cache keys, resolved once for the whole run by
+ * `getFreshFetchKeys`. Cache stamps come back as prepared statements rather than
+ * being run here, so the caller can flush them in the batch it already sends.
  */
 export async function fetchLines(
   env: Env,
@@ -126,24 +135,26 @@ export async function fetchLines(
   title: string,
   now: number,
   maxChars: number,
+  fresh: Set<string>,
   force = false,
 ): Promise<FetchResult | null> {
-  for (const [name, fn] of Object.entries(SOURCES) as Array<
-    [FetchResult["source"], (a: string, t: string) => Promise<string | null>]
-  >) {
+  const stamps: D1PreparedStatement[] = [];
+
+  for (const { name, fetch: fetchRaw } of SOURCES) {
     const key = cacheKey(name, artist, title);
-    if (!force && (await isFetchCached(env, key, FETCH_TTL_SECONDS, now))) continue;
+    if (!force && fresh.has(key)) continue; // recently attempted
 
     // getJson never throws, so the attempt and its cache stamp are a flat pair.
-    const raw = await fn(artist, title);
-    await setFetchCached(env, key, raw ? "hit" : "miss", now);
+    const raw = await fetchRaw(artist, title);
+    stamps.push(fetchCachedInsert(env, key, raw ? "hit" : "miss", now));
 
     if (raw) {
       const lines = extractLines(raw, maxChars);
       // A song with no candidate lines is worth nothing to the matcher, and the
       // context-only lines around them are worth nothing on their own.
-      if (lines.some((l) => l.candidate)) return { source: name, lines };
+      if (lines.some((l) => l.candidate)) return { source: name, lines, stamps };
     }
   }
-  return null;
+  // Nothing usable, but the attempts still need recording or we retry every run.
+  return stamps.length ? { source: SOURCES[0].name, lines: [], stamps } : null;
 }

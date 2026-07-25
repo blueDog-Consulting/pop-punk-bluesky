@@ -68,8 +68,10 @@ export async function rerank(
   const fallback = () =>
     candidates.slice(0, topN).map((c) => ({ ...c, rerankScore: 0 }));
 
-  // 0 or 1 candidates: nothing to rank, skip the inference entirely.
-  if (candidates.length <= 1) return candidates.map((c) => ({ ...c, rerankScore: 0 }));
+  // 0 or 1 candidates: nothing to rank, skip the inference entirely. Same result
+  // as the fallback (SPEC pins rerankTopN >= 1), so it uses it rather than
+  // re-spelling the mapping.
+  if (candidates.length <= 1) return fallback();
 
   try {
     const out = await runModel<{ response?: Array<{ id?: number; score?: number }> }>(

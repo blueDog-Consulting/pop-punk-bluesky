@@ -5,14 +5,10 @@ import { getPassageContext } from "./state";
 import type { Settings } from "./settings";
 
 export interface Match {
+  /** Vectorize/D1 id of the chosen line — what analytics and votes key on. */
   id: string;
-  /** The single line the matcher actually chose — what analytics and votes key on. */
+  /** The single line the matcher chose. `composeQuote` grows it into the quote. */
   line: string;
-  /**
-   * What gets quoted: `line` plus the lines leading up to it, when they're known to
-   * be adjacent and they fit. Equal to `line` when neither holds.
-   */
-  text: string;
   band: string;
   song: string;
   /** Vectorize similarity score for the chosen line. */
@@ -29,6 +25,9 @@ export interface Match {
  * The wide Vectorize recall gives the reranker plenty to work with; the reranker
  * then cheaply discards the near-misses so the LLM only judges a short list.
  * Returns null if the corpus has no usable candidates.
+ *
+ * Returns the chosen line, not the finished quote — growing it into a passage and
+ * attributing it is `composeQuote`'s job, so both quote paths share one composer.
  *
  * `settings` and `exclude` are required rather than lazily loaded: callers resolve
  * them once per batch, and Vectorize can't express the exclusion predicate itself
@@ -72,7 +71,6 @@ export async function matchLyric(
   return {
     id: chosen.id,
     line: chosen.line,
-    text: await expandToPassage(env, chosen.id, chosen.line, chosen.band, chosen.song, settings),
     band: chosen.band,
     song: chosen.song,
     score: scoreById.get(chosen.id) ?? 0,
@@ -88,23 +86,51 @@ export async function matchLyric(
  */
 export async function expandToPassage(
   env: Env,
-  lineId: string,
-  line: string,
-  band: string,
-  song: string,
+  row: QuoteSource,
   settings: Settings,
 ): Promise<string> {
-  if (settings.passageMaxLines <= 1) return line;
+  if (settings.passageMaxLines <= 1) return row.line;
   try {
-    const ctx = await getPassageContext(env, lineId, settings.passageMaxLines);
-    if (ctx.matchPos === null) return line;
+    // The SQL window is in rows either side of the match; the setting counts lines
+    // in the finished quote. Backward growth can use the whole budget, so the
+    // window has to be at least that wide — but no wider.
+    const ctx = await getPassageContext(env, row.id, settings.passageMaxLines - 1);
+    if (ctx.matchPos === null) return row.line;
     return buildPassage(ctx.lines, ctx.matchPos, {
-      budget: snippetBudget(band, song, settings.snippetMaxChars),
+      budget: snippetBudget(row.band, row.song, settings.snippetMaxChars),
       maxLines: settings.passageMaxLines,
     });
   } catch {
-    return line;
+    return row.line;
   }
+}
+
+/**
+ * A corpus line, in the shape both quote paths already have in hand: `Candidate`
+ * from the matcher, and `LyricLineRow` from the random picker.
+ */
+export interface QuoteSource {
+  id: string;
+  line: string;
+  band: string;
+  song: string;
+}
+
+/**
+ * Expand a chosen line into a passage and attribute it — the single compose step.
+ *
+ * Both quote paths (a reply's match, and a scheduled original) go through here, so
+ * the expand/format pairing can't drift between them. Keeping it in one function
+ * also means `snippetBudget` is computed from one set of values rather than twice
+ * from two.
+ */
+export async function composeQuote(
+  env: Env,
+  row: QuoteSource,
+  settings: Settings,
+): Promise<string> {
+  const text = await expandToPassage(env, row, settings);
+  return formatSnippet({ text, band: row.band, song: row.song }, settings.snippetMaxChars);
 }
 
 /**
@@ -132,17 +158,15 @@ export function buildPassage(
   const anchor = byPos.get(matchPos);
   if (anchor === undefined) return "";
 
-  const width = (s: string) => [...s].length;
   let used = width(anchor);
   if (used > opts.budget) return anchor; // formatSnippet truncates this case
 
-  let first = matchPos;
-  let last = matchPos;
   let count = 1;
 
-  // Each step costs the line plus the newline joining it.
-  const grow = (step: -1 | 1) => {
-    let cursor = step < 0 ? first : last;
+  // Walk out from the match and return where it stopped. Each step costs the line
+  // plus the newline joining it.
+  const grow = (step: -1 | 1): number => {
+    let cursor = matchPos;
     while (count < opts.maxLines) {
       const next = byPos.get(cursor + step);
       if (next === undefined) break;
@@ -151,13 +175,13 @@ export function buildPassage(
       used += cost;
       count++;
       cursor += step;
-      if (step < 0) first = cursor;
-      else last = cursor;
     }
+    return cursor;
   };
 
-  grow(-1);
-  if (first === matchPos) grow(1); // no lead-in existed — take what follows instead
+  const first = grow(-1);
+  // No lead-in existed, so take what follows rather than quoting the line alone.
+  const last = first === matchPos ? grow(1) : matchPos;
 
   const out: string[] = [];
   for (let p = first; p <= last; p++) out.push(byPos.get(p)!);
@@ -172,11 +196,19 @@ export function buildPassage(
  * `formatSnippet` so they can't disagree about what fits.
  */
 export function snippetBudget(band: string, song: string, maxChars: number): number {
-  return Math.min(maxChars, POST_MAX_GRAPHEMES - [...attribution(band, song)].length);
+  return Math.min(maxChars, POST_MAX_GRAPHEMES - width(attribution(band, song)));
 }
 
 /** Blank line then the credit — the same shape for one line or several. */
 const attribution = (band: string, song: string) => `\n\n— ${band}, “${song}”`;
+
+/**
+ * Length in code points. One definition, because the budget calculator and the
+ * truncator disagreeing about what "a character" is would let a post through that
+ * neither thought was over the limit. bluesky.ts enforces the real grapheme count
+ * behind this — see its note on the known mismatch.
+ */
+const width = (s: string) => [...s].length;
 
 /**
  * Format a quote — one line or a passage — as an attributed snippet.

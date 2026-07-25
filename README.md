@@ -105,8 +105,9 @@ under the post you pasted.
 
 ### 👍 / 👎 feedback actually changes behaviour
 
-Votes aren't just recorded. **A 👎 removes that lyric line from future matching** — it's filtered out of
-Vectorize results for replies and skipped when choosing original posts. So downvoting a line that landed badly
+Votes aren't just recorded. **A 👎 removes that lyric line from future use** — it's filtered out of Vectorize
+results for replies, skipped when choosing original posts, and excluded from passage
+context, so a retired line can't come back as part of someone else's quote. So downvoting a line that landed badly
 permanently retires it, and the corpus quietly improves as you rate. 👍 is currently signal-only (it surfaces
 in the band leaderboard and approval rate).
 
@@ -195,8 +196,10 @@ wrangler command through with the account still pinned.
 #### Upgrading an existing deployment
 
 `schema` applies `migrations/` before `schema.sql`, so an existing database picks up
-new columns in place — nothing is dropped and votes are preserved. Passages also need
-the corpus rebuilt, because the lines *around* a match were never stored before:
+new columns and index changes in place — nothing is dropped and votes are preserved.
+Applied migrations are tracked in a `schema_migrations` ledger, so re-running is a
+no-op. Passages also need the corpus rebuilt, because the lines *around* a match were
+never stored before:
 
 ```bash
 ./scripts/cf.sh schema           # adds the line-position columns
@@ -225,6 +228,7 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 | `GET /dashboard` | Analytics, post list, voting, tuning |
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed` | Embed pending lines into Vectorize |
+| `GET /run/refresh` | Corpus refresh + embed, as the weekly cron runs it |
 | `GET /run/poll` | Poll notifications and reply to mentions |
 | `GET /run/post` | Publish one original post |
 | `POST /api/vote` | `{ id, vote: -1 \| 0 \| 1 }` |
@@ -241,6 +245,7 @@ npm run typecheck # tsc --noEmit
 npm run dev       # wrangler dev (local, no account needed)
 npm run deploy    # ./scripts/cf.sh deploy
 npm run cf -- help    # all account-pinned commands
+npm run cf -- migrate # apply pending schema migrations only
 ```
 
 ## Configuration

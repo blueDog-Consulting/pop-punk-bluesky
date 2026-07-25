@@ -27,6 +27,13 @@ export interface Env {
 
 export const isDryRun = (env: Env): boolean => env.DRY_RUN !== "false";
 
+/**
+ * The bot's handle without a leading "@". Both reply entry points feed this to the
+ * same mention-stripping regex, so normalising it in two places would let them
+ * build subtly different patterns.
+ */
+export const botHandle = (env: Env): string => env.BLUESKY_HANDLE.replace(/^@/, "");
+
 /** Current time in unix seconds — the unit every stored timestamp uses. */
 export const nowSeconds = (): number => Math.floor(Date.now() / 1000);
 

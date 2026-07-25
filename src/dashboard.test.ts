@@ -34,7 +34,6 @@ const summary: Summary = {
   totalPosts: 3,
   replies: 2,
   originals: 1,
-  dryRuns: 1,
   upvotes: 2,
   downvotes: 1,
   avgRerank: 0.812,

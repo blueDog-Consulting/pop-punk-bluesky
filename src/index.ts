@@ -1,9 +1,9 @@
-import { isDryRun, nowSeconds, type Env } from "./env";
+import { botHandle, isDryRun, nowSeconds, type Env } from "./env";
 import { handleMentions, replyToPost } from "./replies";
 import { publishOriginal } from "./originalPost";
 import { buildCorpus, embedPending } from "./lyrics/corpus";
 import { countLyricLines } from "./state";
-import { resolvePostTarget } from "./bluesky";
+import { bskyUrl, resolvePostTarget } from "./bluesky";
 import { loadSettings } from "./settings";
 import {
   bandLeaderboard,
@@ -26,17 +26,19 @@ const COOKIE = "ppb_auth";
 const PAGE_SIZE = 25;
 
 /**
- * The jobs this Worker runs. Keyed by cron expression (must match
- * wrangler.jsonc "triggers.crons"); the same `run` functions back the manual
- * /run/<kind> routes, so there's one definition of what each job does.
+ * Everything this Worker can be asked to do, cron or HTTP. One table: `/run/<name>`
+ * resolves against it, and a cron fires the entry whose `cron` matches. Actions
+ * that take query params are here too rather than in a second switch, so there is
+ * no shape of work that can drift out of the registry — and `/run/<name>` can be
+ * validated against it before any run row is opened.
  */
-type JobKind = "poll" | "post" | "refresh";
-interface Job {
-  cron: string;
-  run: (env: Env) => Promise<unknown>;
+interface Action {
+  /** Set when a cron fires this action too; must match wrangler.jsonc triggers.crons. */
+  cron?: string;
+  run: (env: Env, url: URL) => Promise<unknown>;
 }
 
-const JOBS: Record<JobKind, Job> = {
+const ACTIONS = {
   poll: { cron: "*/10 * * * *", run: (env) => handleMentions(env) },
   post: { cron: "0 15 * * *", run: async (env) => ({ lineId: await publishOriginal(env) }) },
   refresh: {
@@ -46,21 +48,43 @@ const JOBS: Record<JobKind, Job> = {
       embedded: await embedPending(env),
     }),
   },
-};
+  "build-corpus": {
+    run: (env, url) =>
+      buildCorpus(env, nowSeconds(), {
+        maxBands: intParam(url, "maxBands"),
+        tracksPerBand: intParam(url, "tracksPerBand"),
+        force: url.searchParams.get("force") === "1",
+      }),
+  },
+  embed: { run: async (env) => ({ embedded: await embedPending(env) }) },
+} as const satisfies Record<string, Action>;
 
-const jobForCron = (cron: string): JobKind | undefined =>
-  (Object.keys(JOBS) as JobKind[]).find((k) => JOBS[k].cron === cron);
+type ActionName = keyof typeof ACTIONS;
+
+const isAction = (s: string): s is ActionName => s in ACTIONS;
+
+/**
+ * `as const satisfies` is what keeps ActionName a union of the real names, but it
+ * also narrows each `run` to its own return type — so a union key isn't callable
+ * without widening back to the common shape here.
+ */
+const actionFor = (name: ActionName): Action => ACTIONS[name];
+
+const jobForCron = (cron: string): ActionName | undefined =>
+  (Object.keys(ACTIONS) as ActionName[]).find((k) => actionFor(k).cron === cron);
 
 export default {
   // ---- Scheduled (cron) entry ------------------------------------------------
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Cron carries no request; ACTIONS.run takes a URL only for the HTTP path.
+    const url = new URL("https://cron.invalid/");
     const kind = jobForCron(event.cron);
     if (!kind) {
       console.log("cron: unknown schedule", event.cron);
       return;
     }
     // withRun records the outcome; swallow here so a failure doesn't reject scheduled().
-    ctx.waitUntil(withRun(env, kind, "cron", () => JOBS[kind].run(env)).catch(() => {}));
+    ctx.waitUntil(withRun(env, kind, "cron", () => actionFor(kind).run(env, url)).catch(() => {}));
   },
 
   // ---- HTTP entry: dashboard, API, health, guarded manual triggers -----------
@@ -93,8 +117,11 @@ export default {
     if (url.pathname.startsWith("/run/")) {
       if (!auth) return json({ error: "unauthorized" }, 401);
       const action = url.pathname.slice("/run/".length);
+      // Validate before withRun opens a row: an unchecked name would write a runs
+      // record with an arbitrary caller-supplied `kind`.
+      if (!isAction(action)) return json({ error: `unknown action: ${action}` }, 404);
       try {
-        const result = await withRun(env, action, "manual", () => runAction(action, env, url));
+        const result = await withRun(env, action, "manual", () => actionFor(action).run(env, url));
         return json({ ok: true, action, dryRun: isDryRun(env), result });
       } catch (err) {
         return json({ ok: false, action, error: String(err) }, 500);
@@ -192,12 +219,13 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
         loadSettings(env),
         getDownvotedLineIds(env),
       ]);
-      const botHandle = env.BLUESKY_HANDLE.replace(/^@/, "");
-      const outcome = await replyToPost(env, post, settings, exclude, botHandle);
+      const outcome = await replyToPost(env, post, settings, exclude, botHandle(env));
       return json({
         ok: true,
         dryRun: isDryRun(env),
         target: { uri: post.uri, author: post.authorHandle, text: post.text },
+        // Resolved here so the browser never re-derives a permalink from the at:// uri.
+        url: bskyUrl(outcome.uri),
         ...outcome,
       });
     } catch (err) {
@@ -208,25 +236,6 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
   if (action === "summary") return json(await getSummary(env, nowSeconds()));
 
   return json({ error: `unknown api action: ${action}` }, 404);
-}
-
-// ---- manual actions ----------------------------------------------------------
-
-async function runAction(action: string, env: Env, url: URL): Promise<unknown> {
-  if (action in JOBS) return JOBS[action as JobKind].run(env);
-
-  switch (action) {
-    case "build-corpus":
-      return buildCorpus(env, nowSeconds(), {
-        maxBands: intParam(url, "maxBands"),
-        tracksPerBand: intParam(url, "tracksPerBand"),
-        force: url.searchParams.get("force") === "1",
-      });
-    case "embed":
-      return { embedded: await embedPending(env) };
-    default:
-      throw new Error(`unknown action: ${action}`);
-  }
 }
 
 // ---- auth / helpers ----------------------------------------------------------

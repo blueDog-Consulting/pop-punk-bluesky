@@ -118,18 +118,22 @@ export interface Resolved {
   overridden: SettingKey[];
 }
 
-/** Effective settings plus which keys are overridden, from one KV read. */
-export async function resolveSettings(env: Env): Promise<Resolved> {
-  const stored = await readOverrides(env);
+/** What "resolved" means, in one place — both entry points below return this. */
+function resolve(env: Env, stored: Overrides): Resolved {
   return {
     settings: applyOverrides(defaults(env), stored),
     overridden: SETTING_KEYS.filter((k) => stored[k] !== undefined),
   };
 }
 
+/** Effective settings plus which keys are overridden, from one KV read. */
+export async function resolveSettings(env: Env): Promise<Resolved> {
+  return resolve(env, await readOverrides(env));
+}
+
 /** Effective settings: env defaults with any stored overrides applied. */
 export async function loadSettings(env: Env): Promise<Settings> {
-  return applyOverrides(defaults(env), await readOverrides(env));
+  return (await resolveSettings(env)).settings;
 }
 
 /**
@@ -152,8 +156,5 @@ export async function saveSettings(env: Env, patch: Record<string, unknown>): Pr
   }
 
   await env.STATE.put(K_SETTINGS, JSON.stringify(next));
-  return {
-    settings: applyOverrides(defaults(env), next),
-    overridden: SETTING_KEYS.filter((k) => next[k] !== undefined),
-  };
+  return resolve(env, next);
 }

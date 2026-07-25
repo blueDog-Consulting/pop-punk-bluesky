@@ -43,8 +43,10 @@ CREATE TABLE IF NOT EXISTS lyric_lines (
   candidate     INTEGER NOT NULL DEFAULT 1    -- 1 if eligible to be matched/quoted on its own
 );
 
-CREATE INDEX IF NOT EXISTS idx_lyric_lines_song ON lyric_lines(song_id);
-CREATE INDEX IF NOT EXISTS idx_lyric_lines_embedded ON lyric_lines(embedded, candidate);
+-- `candidate` leads: countLyricLines filters on it alone (and runs on the unauthed
+-- /health route), while the embed queue's `embedded = 0 AND candidate = 1` is still
+-- an exact seek. A song_id-only index would be a redundant prefix of the pos one.
+CREATE INDEX IF NOT EXISTS idx_lyric_lines_embedded ON lyric_lines(candidate, embedded);
 -- Serves the passage window: neighbours of a match are a range scan on (song_id, pos).
 CREATE INDEX IF NOT EXISTS idx_lyric_lines_pos ON lyric_lines(song_id, pos);
 
@@ -93,9 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_posts_kind ON posts(kind);
 -- Covering index for the downvote-exclusion lookup, which runs on every poll and
 -- every original post: the projected line_id is served from the index itself.
 CREATE INDEX IF NOT EXISTS idx_posts_vote_line ON posts(vote, line_id);
-CREATE INDEX IF NOT EXISTS idx_posts_line ON posts(line_id);
--- Supports the band leaderboard's GROUP BY.
-CREATE INDEX IF NOT EXISTS idx_posts_band ON posts(band_name);
+-- Covers the band leaderboard: it groups by band_name and aggregates vote, so
+-- carrying both makes it index-only instead of one row fetch per post.
+CREATE INDEX IF NOT EXISTS idx_posts_band ON posts(band_name, vote);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_uri ON posts(uri) WHERE uri IS NOT NULL;
 
 -- One row per cron firing or manual trigger, for run analytics.
@@ -112,4 +114,10 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_runs_kind ON runs(kind);
+
+-- Applied migration ledger (see migrations/README.md). Created by `cf.sh migrate`
+-- before any migration runs; declared here so a fresh database matches.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  filename      TEXT PRIMARY KEY,
+  applied_at    INTEGER NOT NULL
+);

@@ -1,5 +1,4 @@
 import {
-  bskyUrl,
   isFiltered,
   postFilterToQuery,
   type PostFilter,
@@ -7,6 +6,7 @@ import {
   type RunRow,
   type Summary,
 } from "./analytics";
+import { bskyUrl } from "./bluesky";
 import { SETTING_KEYS, SPEC, type SettingKey, type Settings } from "./settings";
 
 // Server-rendered dashboard. Inline CSS/JS keeps it a single Worker response with
@@ -193,19 +193,16 @@ function postRow(p: PostRow, now: number): string {
 
 // ---- page --------------------------------------------------------------------
 
-export function renderDashboard(d: DashboardData): string {
-  const s = d.summary;
-  const rated = s.upvotes + s.downvotes;
-  const approval = rated > 0 ? Math.round((s.upvotes / rated) * 100) : null;
-  const filtered = isFiltered(d.filter);
-  const voteParam = d.filter.vote === undefined ? "" : String(d.filter.vote);
 
-  return `<!doctype html>
-<html lang="en"><head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pop-punk-bluesky · dashboard</title>
-<style>
+/**
+ * The page's stylesheet and its browser script, hoisted out of `renderDashboard`.
+ * Neither changes when the page structure does, and inline they buried the actual
+ * section layout between an 80-line and a 90-line blob.
+ *
+ * SCRIPT is a template literal because it interpolates the server's ESC table —
+ * see the note where that happens.
+ */
+const STYLES = `<style>
   :root {
     --bg:#0f1115; --panel:#171a21; --line:#262b36; --fg:#e6e8ee; --muted:#9aa3b2;
     --accent:#ff2e88; --up:#3ddc84; --down:#ff5c5c; --chip:#222734;
@@ -284,7 +281,114 @@ export function renderDashboard(d: DashboardData): string {
     padding:10px 16px; opacity:0; transition:opacity .2s; pointer-events:none; }
   #toast.show { opacity:1; }
   .empty { color:var(--muted); text-align:center; padding:28px; }
-</style>
+</style>`;
+
+const SCRIPT = `<script>
+// The escape table is emitted from the server's ESC rather than re-declared, so
+// adding an entity there covers the browser too. This escaper guards the reply-to
+// panel, which renders attacker-controlled post text.
+const ESC = ${JSON.stringify(ESC)};
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
+
+const toast = (msg) => {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 1800);
+};
+
+document.querySelectorAll('.vote button').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const row = btn.closest('.vote');
+    const id = row.dataset.id;
+    // Clicking an active vote clears it.
+    const want = btn.classList.contains('on-up') || btn.classList.contains('on-down')
+      ? 0 : Number(btn.dataset.vote);
+    try {
+      const res = await fetch('/api/vote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: Number(id), vote: want }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      row.querySelectorAll('button').forEach((b) => b.classList.remove('on-up','on-down'));
+      if (want === 1) row.querySelector('[data-vote="1"]').classList.add('on-up');
+      if (want === -1) row.querySelector('[data-vote="-1"]').classList.add('on-down');
+      toast(want === 0 ? 'Vote cleared' : want === 1 ? '👍 Saved' : '👎 Saved — line won\\'t be reused');
+    } catch (e) { toast('Failed: ' + e.message); }
+  });
+});
+
+document.getElementById('reply-to').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const btn = form.querySelector('button');
+  const out = document.getElementById('reply-out');
+  const url = form.url.value.trim();
+  btn.disabled = true; btn.textContent = 'Working…';
+  out.className = 'show';
+  out.innerHTML = '<span class="sub">Resolving post and matching a lyric…</span>';
+  try {
+    const res = await fetch('/api/reply-to', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
+
+    if (!j.replied) {
+      const why = { empty: 'the post had no usable text',
+                    unsafe: 'the post tripped the safety filter',
+                    'no-match': 'no lyric line matched (is the corpus embedded?)' }[j.reason] || j.reason;
+      out.innerHTML = '<strong>No reply sent</strong> — ' + esc(why) +
+        '<div class="box sub">@' + esc(j.target.author) + ': ' + esc(j.target.text) + '</div>';
+    } else {
+      out.innerHTML = '<strong>' + (j.dryRun ? 'Composed (dry run — not published)' : 'Replied') +
+        '</strong> · ' + esc(j.band) + ', “' + esc(j.song) + '”' +
+        '<div class="box">' + esc(j.snippet) + '</div>' +
+        '<div class="sub" style="margin-top:8px">in reply to @' + esc(j.target.author) +
+        ': ' + esc(j.target.text) + '</div>' +
+        (j.url ? '<div style="margin-top:8px"><a href="' + esc(j.url) +
+          '" target="_blank" rel="noopener">open reply ↗</a></div>' : '');
+      toast(j.dryRun ? 'Composed (dry run)' : 'Reply published');
+    }
+  } catch (e) {
+    out.innerHTML = '<strong style="color:var(--down)">Failed</strong> — ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Compose reply';
+  }
+});
+
+document.getElementById('settings').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const body = Object.fromEntries(new FormData(ev.target).entries());
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const json = await res.json();
+    // Built from whatever came back, so a new SPEC entry shows up without an edit.
+    toast('Tuning saved — ' + Object.entries(json.settings).map(([k, v]) => k + '=' + v).join(', '));
+  } catch (e) { toast('Failed: ' + e.message); }
+});
+</script>`;
+
+export function renderDashboard(d: DashboardData): string {
+  const s = d.summary;
+  const rated = s.upvotes + s.downvotes;
+  const approval = rated > 0 ? Math.round((s.upvotes / rated) * 100) : null;
+  const filtered = isFiltered(d.filter);
+  const voteParam = d.filter.vote === undefined ? "" : String(d.filter.vote);
+
+  return `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pop-punk-bluesky · dashboard</title>
+${STYLES}
 </head><body>
 <header>
   <h1>🎸 pop-punk-bluesky</h1>
@@ -415,94 +519,6 @@ export function renderDashboard(d: DashboardData): string {
   </section>
 </main>
 <div id="toast"></div>
-<script>
-const toast = (msg) => {
-  const t = document.getElementById('toast');
-  t.textContent = msg; t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 1800);
-};
-
-document.querySelectorAll('.vote button').forEach((btn) => {
-  btn.addEventListener('click', async () => {
-    const row = btn.closest('.vote');
-    const id = row.dataset.id;
-    // Clicking an active vote clears it.
-    const want = btn.classList.contains('on-up') || btn.classList.contains('on-down')
-      ? 0 : Number(btn.dataset.vote);
-    try {
-      const res = await fetch('/api/vote', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: Number(id), vote: want }),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      row.querySelectorAll('button').forEach((b) => b.classList.remove('on-up','on-down'));
-      if (want === 1) row.querySelector('[data-vote="1"]').classList.add('on-up');
-      if (want === -1) row.querySelector('[data-vote="-1"]').classList.add('on-down');
-      toast(want === 0 ? 'Vote cleared' : want === 1 ? '👍 Saved' : '👎 Saved — line won\\'t be reused');
-    } catch (e) { toast('Failed: ' + e.message); }
-  });
-});
-
-document.getElementById('reply-to').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const form = ev.target;
-  const btn = form.querySelector('button');
-  const out = document.getElementById('reply-out');
-  const url = form.url.value.trim();
-  btn.disabled = true; btn.textContent = 'Working…';
-  out.className = 'show';
-  out.innerHTML = '<span class="sub">Resolving post and matching a lyric…</span>';
-  try {
-    const res = await fetch('/api/reply-to', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
-    const j = await res.json();
-    if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
-
-    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
-      { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-
-    if (!j.replied) {
-      const why = { empty: 'the post had no usable text',
-                    unsafe: 'the post tripped the safety filter',
-                    'no-match': 'no lyric line matched (is the corpus embedded?)' }[j.reason] || j.reason;
-      out.innerHTML = '<strong>No reply sent</strong> — ' + esc(why) +
-        '<div class="box sub">@' + esc(j.target.author) + ': ' + esc(j.target.text) + '</div>';
-    } else {
-      out.innerHTML = '<strong>' + (j.dryRun ? 'Composed (dry run — not published)' : 'Replied') +
-        '</strong> · ' + esc(j.band) + ', “' + esc(j.song) + '”' +
-        '<div class="box">' + esc(j.snippet) + '</div>' +
-        '<div class="sub" style="margin-top:8px">in reply to @' + esc(j.target.author) +
-        ': ' + esc(j.target.text) + '</div>' +
-        (j.uri ? '<div style="margin-top:8px"><a href="https://bsky.app/profile/' +
-          esc(j.uri.split('/')[2]) + '/post/' + esc(j.uri.split('/').pop()) +
-          '" target="_blank" rel="noopener">open reply ↗</a></div>' : '');
-      toast(j.dryRun ? 'Composed (dry run)' : 'Reply published');
-    }
-  } catch (e) {
-    out.innerHTML = '<strong style="color:var(--down)">Failed</strong> — ' + e.message;
-  } finally {
-    btn.disabled = false; btn.textContent = 'Compose reply';
-  }
-});
-
-document.getElementById('settings').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const body = Object.fromEntries(new FormData(ev.target).entries());
-  try {
-    const res = await fetch('/api/settings', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    const json = await res.json();
-    toast('Tuning saved: topK=' + json.settings.matchTopK + ', topN=' + json.settings.rerankTopN);
-  } catch (e) { toast('Failed: ' + e.message); }
-});
-</script>
+${SCRIPT}
 </body></html>`;
 }

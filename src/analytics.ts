@@ -13,6 +13,28 @@ import { isDryRun, nowSeconds, type Env } from "./env";
 export const DOWNVOTED_LINE_IDS_SQL =
   `SELECT line_id FROM posts WHERE vote = -1 AND line_id IS NOT NULL`;
 
+/**
+ * Run an analytics write for its effect only, never for its failure.
+ *
+ * "Analytics must never break the work" is the rule; making it a wrapper makes it
+ * structural, so a new write inherits it instead of having to remember a
+ * try/catch. `recordPost` is why this matters most: it runs *after* the post is
+ * already published, so a D1 hiccup there would throw out of the reply loop,
+ * leave the mention unmarked and the cursor unadvanced, and the next poll would
+ * reply to it a second time — a visible duplicate caused by bookkeeping.
+ *
+ * `setVote` deliberately does NOT use this: it reports success back to a person
+ * clicking a button, so its failure has to be visible.
+ */
+async function bestEffort<T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    console.error(`analytics ${label} failed (ignored):`, err);
+    return fallback;
+  }
+}
+
 export type PostKind = "reply" | "original";
 export type Vote = -1 | 0 | 1;
 
@@ -89,30 +111,37 @@ export const RECORD_POST_SQL = `INSERT INTO posts (
      ON CONFLICT(uri) WHERE uri IS NOT NULL DO NOTHING`;
 
 export async function recordPost(env: Env, p: RecordPostInput): Promise<void> {
-  await env.DB.prepare(RECORD_POST_SQL)
-    .bind(
-      ...[
-        p.uri, p.cid, p.kind, p.text, p.lineId, p.bandName, p.songTitle,
-        p.vectorScore, p.rerankScore, p.pickReason, p.textModel,
-        p.replyToUri, p.replyToHandle, p.replyToText,
-      ].map((v) => v ?? null),
-      isDryRun(env) ? 1 : 0,
-      nowSeconds(),
-    )
-    .run();
+  await bestEffort(
+    "recordPost",
+    () =>
+      env.DB.prepare(RECORD_POST_SQL)
+        .bind(
+          ...[
+            p.uri, p.cid, p.kind, p.text, p.lineId, p.bandName, p.songTitle,
+            p.vectorScore, p.rerankScore, p.pickReason, p.textModel,
+            p.replyToUri, p.replyToHandle, p.replyToText,
+          ].map((v) => v ?? null),
+          isDryRun(env) ? 1 : 0,
+          nowSeconds(),
+        )
+        .run(),
+    undefined,
+  );
 }
 
 async function startRun(env: Env, kind: string, trigger: Trigger): Promise<number | null> {
-  try {
-    const res = await env.DB.prepare(
-      `INSERT INTO runs (kind, trigger, started_at) VALUES (?, ?, ?) RETURNING id`,
-    )
-      .bind(kind, trigger, nowSeconds())
-      .first<{ id: number }>();
-    return res?.id ?? null;
-  } catch {
-    return null; // analytics must never break the actual work
-  }
+  return bestEffort(
+    "startRun",
+    async () => {
+      const res = await env.DB.prepare(
+        `INSERT INTO runs (kind, trigger, started_at) VALUES (?, ?, ?) RETURNING id`,
+      )
+        .bind(kind, trigger, nowSeconds())
+        .first<{ id: number }>();
+      return res?.id ?? null;
+    },
+    null,
+  );
 }
 
 async function finishRun(
@@ -123,21 +152,20 @@ async function finishRun(
   error?: string,
 ): Promise<void> {
   if (id == null) return;
-  try {
-    await env.DB.prepare(
-      `UPDATE runs SET finished_at = ?, ok = ?, stats = ?, error = ? WHERE id = ?`,
-    )
-      .bind(
-        nowSeconds(),
-        ok ? 1 : 0,
-        stats === undefined ? null : JSON.stringify(stats),
-        error ?? null,
-        id,
-      )
-      .run();
-  } catch {
-    // ignore
-  }
+  await bestEffort(
+    "finishRun",
+    () =>
+      env.DB.prepare(`UPDATE runs SET finished_at = ?, ok = ?, stats = ?, error = ? WHERE id = ?`)
+        .bind(
+          nowSeconds(),
+          ok ? 1 : 0,
+          stats === undefined ? null : JSON.stringify(stats),
+          error ?? null,
+          id,
+        )
+        .run(),
+    undefined,
+  );
 }
 
 export type Trigger = "cron" | "manual";
@@ -181,7 +209,6 @@ export interface Summary {
   totalPosts: number;
   replies: number;
   originals: number;
-  dryRuns: number;
   upvotes: number;
   downvotes: number;
   avgRerank: number | null;
@@ -198,7 +225,6 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
          COUNT(*)                                          AS total,
          SUM(CASE WHEN kind = 'reply' THEN 1 ELSE 0 END)   AS replies,
          SUM(CASE WHEN kind = 'original' THEN 1 ELSE 0 END) AS originals,
-         SUM(dry_run)                                      AS dry_runs,
          SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END)         AS up,
          SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END)        AS down,
          AVG(rerank_score)                                 AS avg_rerank,
@@ -217,7 +243,6 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
     totalPosts: p?.total ?? 0,
     replies: p?.replies ?? 0,
     originals: p?.originals ?? 0,
-    dryRuns: p?.dry_runs ?? 0,
     upvotes: p?.up ?? 0,
     downvotes: p?.down ?? 0,
     avgRerank: p?.avg_rerank ?? null,
@@ -323,15 +348,16 @@ export async function listRuns(env: Env, limit = 20): Promise<RunRow[]> {
  * actually changes future behaviour instead of just being recorded.
  */
 export async function getDownvotedLineIds(env: Env): Promise<Set<string>> {
-  try {
-    const res = await env.DB.prepare(DOWNVOTED_LINE_IDS_SQL).all<{ line_id: string }>();
-    return new Set((res.results ?? []).map((r) => r.line_id));
-  } catch {
-    // Best effort: a failure here un-retires downvoted lines for this run rather
-    // than dropping the reply. Logged so a degraded run isn't silent.
-    console.warn("getDownvotedLineIds failed; proceeding without exclusions");
-    return new Set();
-  }
+  // A failure here un-retires downvoted lines for this run rather than dropping
+  // the reply — degraded, not broken, and the fallback says so.
+  return bestEffort(
+    "getDownvotedLineIds",
+    async () => {
+      const res = await env.DB.prepare(DOWNVOTED_LINE_IDS_SQL).all<{ line_id: string }>();
+      return new Set((res.results ?? []).map((r) => r.line_id));
+    },
+    new Set<string>(),
+  );
 }
 
 /** Per-band vote tallies — which bands land and which don't. */
@@ -357,14 +383,3 @@ export async function bandLeaderboard(
 
 // ---- helpers -----------------------------------------------------------------
 
-/**
- * Convert an at:// post URI into a bsky.app permalink so the dashboard can link
- * straight to the live post. Returns null for dry-run rows (no URI yet).
- *   at://did:plc:abc/app.bsky.feed.post/3k2a -> https://bsky.app/profile/did:plc:abc/post/3k2a
- */
-export function bskyUrl(uri: string | null | undefined): string | null {
-  if (!uri) return null;
-  const m = uri.match(/^at:\/\/([^/]+)\/app\.bsky\.feed\.post\/(.+)$/);
-  if (!m) return null;
-  return `https://bsky.app/profile/${m[1]}/post/${m[2]}`;
-}

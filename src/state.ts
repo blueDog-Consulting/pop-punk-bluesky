@@ -141,10 +141,19 @@ export function lyricLineInsert(
   );
 }
 
+/**
+ * The other half of "is this line usable", beside DOWNVOTED_LINE_IDS_SQL. Shared
+ * for the same reason: a new query that reads lyric_lines should inherit the rule
+ * rather than have to remember it, or it will start matching on two-word
+ * interjections. Deliberately NOT applied by `getPassageContext` — a context-only
+ * line is exactly what passages are padded with.
+ */
+export const CANDIDATE_LINE_SQL = `candidate = 1`;
+
 /** Lines awaiting a vector. Context-only lines are never embedded or matched. */
 export async function getUnembeddedLines(env: Env, limit: number): Promise<LyricLineRow[]> {
   const res = await env.DB.prepare(
-    `SELECT * FROM lyric_lines WHERE embedded = 0 AND candidate = 1 LIMIT ?`,
+    `SELECT * FROM lyric_lines WHERE embedded = 0 AND ${CANDIDATE_LINE_SQL} LIMIT ?`,
   )
     .bind(limit)
     .all<LyricLineRow>();
@@ -222,7 +231,7 @@ export async function getRandomLyricLines(env: Env, limit = 16): Promise<LyricLi
   const n = Math.max(1, limit);
   const sql = (cmp: string) =>
     `SELECT * FROM lyric_lines
-     WHERE embedded = 1 AND candidate = 1 AND id ${cmp} ? AND id NOT IN (${DOWNVOTED_LINE_IDS_SQL})
+     WHERE embedded = 1 AND ${CANDIDATE_LINE_SQL} AND id ${cmp} ? AND id NOT IN (${DOWNVOTED_LINE_IDS_SQL})
      ORDER BY id LIMIT ?`;
 
   // Random 8-hex-digit cursor, matching the id prefix format.
@@ -246,33 +255,40 @@ export async function getRandomLyricLines(env: Env, limit = 16): Promise<LyricLi
  */
 export async function countLyricLines(env: Env): Promise<number> {
   const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM lyric_lines WHERE candidate = 1`,
+    `SELECT COUNT(*) AS n FROM lyric_lines WHERE ${CANDIDATE_LINE_SQL}`,
   ).first<{ n: number }>();
   return row?.n ?? 0;
 }
 
-export async function isFetchCached(
+/**
+ * Every cache key still inside its TTL, as one query.
+ *
+ * A corpus build asks about (2 sources x N songs) keys — 1,264 at the current band
+ * list. Asked one at a time that is 1,264 serial round trips, paid in full even on a
+ * fully-warm cache where the answer is "nothing to do". Resolving the set once per
+ * run and threading it down follows the same rule as settings.
+ */
+export async function getFreshFetchKeys(
   env: Env,
-  cacheKey: string,
   ttlSeconds: number,
   now: number,
-): Promise<boolean> {
-  const row = await env.DB.prepare(`SELECT fetched_at FROM fetch_cache WHERE cache_key = ?`)
-    .bind(cacheKey)
-    .first<{ fetched_at: number }>();
-  return row != null && now - row.fetched_at < ttlSeconds;
+): Promise<Set<string>> {
+  const res = await env.DB.prepare(`SELECT cache_key FROM fetch_cache WHERE fetched_at >= ?`)
+    .bind(now - ttlSeconds)
+    .all<{ cache_key: string }>();
+  return new Set((res.results ?? []).map((r) => r.cache_key));
 }
 
-export async function setFetchCached(
+export const FETCH_CACHE_UPSERT_SQL = `INSERT INTO fetch_cache (cache_key, status, fetched_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(cache_key) DO UPDATE SET status = excluded.status, fetched_at = excluded.fetched_at`;
+
+/** Prepared cache stamp, so a song's stamps can join the same batch as its lines. */
+export function fetchCachedInsert(
   env: Env,
   cacheKey: string,
   status: "hit" | "miss",
   now: number,
-): Promise<void> {
-  await env.DB.prepare(
-    `INSERT INTO fetch_cache (cache_key, status, fetched_at) VALUES (?, ?, ?)
-     ON CONFLICT(cache_key) DO UPDATE SET status = excluded.status, fetched_at = excluded.fetched_at`,
-  )
-    .bind(cacheKey, status, now)
-    .run();
+): D1PreparedStatement {
+  return env.DB.prepare(FETCH_CACHE_UPSERT_SQL).bind(cacheKey, status, now);
 }

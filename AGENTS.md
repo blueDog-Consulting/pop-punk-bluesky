@@ -51,9 +51,9 @@ Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 ### Data flow
 
 ```
-reply:   @mention -> embed post -> Vectorize topK -> rerank to topN -> LLM picks
-                  -> expand to passage -> reply w/ attribution
-post:    cron -> random corpus line (recent-use dedupe) -> expand to passage -> original post
+reply:   @mention -> embed post -> Vectorize topK -> rerank to topN -> LLM picks a line
+                  -> composeQuote (expand to passage + attribute) -> reply
+post:    cron -> random corpus line (recent-use dedupe) -> composeQuote -> original post
 corpus:  cron -> MusicBrainz track titles -> lyrics API -> positioned lines -> embed -> Vectorize + D1
 ```
 
@@ -94,22 +94,22 @@ pathology, slightly cheaper).
 
 | File | Responsibility |
 | --- | --- |
-| `src/index.ts` | Cron router + guarded HTTP routes |
-| `src/env.ts` | `Env` interface + `isDryRun`/`snippetMaxChars`/`matchTopK` helpers |
-| `src/bluesky.ts` | Auth (session cached in KV, auto-refresh on 401), `post`/`reply` w/ richtext facets, `listMentions` |
+| `src/index.ts` | `ACTIONS` registry (cron + `/run/*`), dashboard, JSON API, auth gate |
+| `src/env.ts` | `Env` interface + `isDryRun`/`botHandle`/`nowSeconds`. Deliberately **no** tunable accessors |
+| `src/bluesky.ts` | Auth (session cached in KV, auto-refresh on 401), `publish`, `listMentions`, `parseBskyUrl`/`bskyUrl` |
 | `src/ai.ts` | `embed`/`embedMany`, `rerank`, `pickBestLyric` (+ `parseChoice`) |
-| `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick), `buildPassage`, `formatSnippet` |
-| `src/analytics.ts` | `recordPost`/`startRun`/`finishRun`, `setVote`, dashboard queries, `bskyUrl` |
+| `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick), `composeQuote`, `buildPassage`, `formatSnippet` |
+| `src/analytics.ts` | `recordPost`/`withRun`, `setVote`, dashboard queries, `bestEffort` |
 | `src/dashboard.ts` | `renderDashboard` — server-rendered HTML, inline CSS/JS |
 | `src/settings.ts` | `loadSettings`/`saveSettings` — KV overrides over env defaults |
 | `src/replies.ts` | `handleMentions`, `replyToPost` (shared by poller + manual route), safety filter |
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
 | `src/lyrics/corpus.ts` | `buildCorpus`, `embedPending`, `lineId` |
-| `migrations/*.sql` | One `ADD COLUMN` per file; `schema.sql` can't alter a deployed table |
+| `migrations/*.sql` | Schema changes for deployed databases; tracked in a ledger (see its README) |
 | `src/state.ts` | KV session/cursor/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
-| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / secrets / deploy / seed) |
+| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed) |
 
 ## Commands
 
@@ -158,13 +158,17 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **Passages grow backwards.** The quote should land on the line the matcher chose; filling the budget
   forwards would bury it mid-quote. Forward growth is a fallback for a match with no lead-in.
 - **Schema changes need a `migrations/*.sql` file as well as a `schema.sql` edit.** `schema.sql` is all
-  `CREATE TABLE IF NOT EXISTS`, so it cannot alter a deployed table. One `ADD COLUMN` per file — `cf.sh`
-  reads `duplicate column name` / `no such table` as "nothing to do", and that is only sound with one
-  statement per file. Migrations run *before* `schema.sql`, since `schema.sql` indexes what they add.
+  `CREATE TABLE IF NOT EXISTS`, so it cannot alter a deployed table. Applied files are tracked in a
+  `schema_migrations` ledger, so a migration can be any SQL; a fresh database is *baselined* rather than
+  migrated. Migrations run **before** `schema.sql`, since `schema.sql` indexes what they add. Never edit or
+  renumber an applied file — the ledger keys on the filename. See `migrations/README.md`.
 - **`formatSnippet` and `fetchLines` take `maxChars` as a required argument.** No default — a default would
   silently disable the copyright cap for any caller that forgot it.
-- **Analytics must never break the work.** `startRun`/`finishRun`/`getDownvotedLineIds` all swallow errors by
-  design. A dashboard or D1 problem should cost visibility, never a reply.
+- **Analytics must never break the work.** Every write in `analytics.ts` goes through `bestEffort()` — the
+  rule is structural, so a new write inherits it instead of having to remember a `try/catch`. This matters
+  most for `recordPost`, which runs *after* the post is published: if it threw, the mention would never be
+  marked handled and the next poll would reply a second time, so bookkeeping would cause a visible
+  duplicate. `setVote` is the deliberate exception — it reports success to a person clicking a button.
 - **One reply path.** `replyToPost()` is the single compose-and-record chain; the notification poller and the
   manual `/api/reply-to` route both go through it, and `resolvePostTarget()` turns a pasted URL into the same
   `MentionNotification` shape the poller produces. Don't fork a second path for manual replies — the safety
@@ -174,9 +178,17 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   filter. `matchLyric` also filters its Vectorize results — that one is unavoidable, since Vectorize can't
   express the predicate. A downvoted line is excluded as *context* too, not just as the headline: "a 👎
   retires the line" is a simpler promise to keep than one with an exception in it.
-- **Run bookkeeping goes through `withRun(env, kind, trigger, fn)`.** Cron and the manual `/run/*` path both
-  use it, so run accounting can't drift between them. `JOBS` in `index.ts` is the one definition of what each
-  job does and which cron fires it.
+- **`ACTIONS` in `index.ts` is the one registry of what this Worker can be asked to do.** Cron entries carry
+  a `cron`; actions taking query params take a `URL`. Both go through `withRun`, so run accounting can't
+  drift. `/run/<name>` is validated against the registry **before** `withRun` opens a row — an unchecked
+  name would write a `runs` record with a caller-supplied `kind`.
+- **`bluesky.ts` owns the at:// ↔ bsky.app mapping**, in both directions (`parseBskyUrl`, `bskyUrl`). The
+  record-path format is a platform concern; the dashboard and API consume `bskyUrl` rather than splitting a
+  URI by hand.
+- **The dashboard's browser `<script>` is where the type system stops helping.** It re-declared its own
+  escaper and its own permalink parser once already. The server's `ESC` table is interpolated into the page
+  (`${JSON.stringify(ESC)}`) so there is one definition, and `/api/reply-to` returns a resolved `url`.
+  Anything the browser needs should be computed server-side or emitted from the server's own constant.
 - **Escape everything rendered.** Post text and handles are attacker-controlled (anyone can @mention the bot).
   All dashboard interpolation goes through `esc()`.
 - **`lineId` is a persisted-data contract.** Its output keys the Vectorize index, `posts.line_id` (which is what
@@ -190,12 +202,44 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **`bluesky.ts` owns the platform.** `POST_MAX_GRAPHEMES` and the DRY_RUN send gate live there. `publish()` is
   the single send choke point — `post`/`reply` are one-line aliases, so anything added to the send path (rate
   limiting, retries, metrics) is added once.
+- **Resolve per-run state once, then thread it down.** Settings, the downvote set, and the warm
+  fetch-cache key set (`getFreshFetchKeys`) are each resolved once per run. Asked per item, the cache check
+  alone was 2 round trips x every song — roughly 1,264 on the full band list, paid in full even on a run
+  with nothing to do. If you add a per-item lookup, hoist it.
 - **D1 writes in loops go through `env.DB.batch()`.** A corpus build inserts thousands of lines; one statement
   per round trip does not fit a cron invocation. D1 caps bound parameters at 100 per statement, so prefer
   `batch()` over multi-row `VALUES`, and `json_each(?)` over an `IN (?,?,...)` list.
 - **Secrets** (`BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`, `MANUAL_TRIGGER_KEY`) come from `wrangler secret` /
   `.dev.vars` (git-ignored). Never commit them or add them to `wrangler.jsonc`.
 - **Tests** live beside source as `*.test.ts`, use `vitest`, mock all bindings, and use synthetic lyric text.
+
+## Known trade-offs, deliberately left alone
+
+Flagged so they read as decisions rather than oversights. Each is a behaviour change, so none should be
+made without asking.
+
+- **A dry run still writes state.** `DRY_RUN` gates the network send in `publish()`, but `markHandled`,
+  `markRecentlyPosted` and the notification cursor all still commit. So a dry run is not repeatable, and
+  `/run/post` under `DRY_RUN` retires a line for 30 days without ever posting it. Making dry runs
+  side-effect-free is the right shape ("nothing is committed" as a property of the state layer, not a habit
+  at each write) but it changes what idempotency means for the poller — decide before doing it.
+- **The reply loop is serialized.** `handleMentions` hoists and batches everything around the loop, but
+  awaits `replyToPost` one mention at a time, each costing an embed + Vectorize query + rerank + LLM call +
+  D1 + a Bluesky write. `listMentions` pulls up to 50. A bounded pool (~4) would cut the wall clock a lot;
+  it was left alone because Bluesky write rate limits, not CPU, are the real ceiling and exceeding them is
+  worse than being slow.
+- **`PollStats` collapses every skip reason into one number.** `replyToPost` distinguishes `empty` /
+  `unsafe` / `no-match` and the manual route surfaces it, but the poller reports only scanned/answered — so
+  "40 scanned, 0 answered" doesn't say whether the corpus is unembedded or the safety filter is over-firing.
+  `runs.stats` is free-form JSON and could carry the histogram.
+- **The safety denylist is hardcoded** in `replies.ts`, including a literal `"slur"` placeholder token that
+  matches innocuous text. It is the one policy still in code rather than in `SPEC`/KV, and the one an
+  operator would most plausibly need to change urgently.
+- **`char_len` and `bands.active` are written but never read.** Dropping them is a migration for no
+  functional gain; noted so nobody assumes they're load-bearing.
+- **The dashboard does not degrade if D1 is down** — it surfaces the error rather than rendering zeroes.
+  That is intentional for a reporting page (`/health` degrades to a `-1` line count instead), and pinned by
+  a test in `index.test.ts`.
 
 ## Git / workflow
 

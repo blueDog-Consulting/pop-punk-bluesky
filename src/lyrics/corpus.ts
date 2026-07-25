@@ -6,9 +6,10 @@ import {
   upsertSong,
   lyricLineInsert,
   getUnembeddedLines,
+  getFreshFetchKeys,
   markLinesEmbedded,
 } from "./../state";
-import { fetchLines, getJson } from "./fetch";
+import { fetchLines, getJson, FETCH_TTL_SECONDS } from "./fetch";
 import { loadSettings } from "./../settings";
 
 interface BandSeed {
@@ -89,7 +90,14 @@ export async function buildCorpus(
   let linesInserted = 0;
   // Harvesting has its own cap: it bounds how long a stored line may be, which is
   // a different question from how much of a song a post may quote.
-  const { lineMaxChars } = await loadSettings(env);
+  //
+  // The warm-cache set is resolved once for the whole run, like the settings are.
+  // Asked per song it was 2 round trips x every song — paid in full even on a run
+  // with nothing to do, which is exactly what the weekly refresh usually is.
+  const [{ lineMaxChars }, fresh] = await Promise.all([
+    loadSettings(env),
+    getFreshFetchKeys(env, FETCH_TTL_SECONDS, now),
+  ]);
 
   for (const band of selected) {
     // The band upsert and the track lookup are independent.
@@ -101,26 +109,32 @@ export async function buildCorpus(
     const titles = resolved.slice(0, tracksPerBand);
 
     for (const title of titles) {
-      const result = await fetchLines(env, band.name, title, now, lineMaxChars, opts.force);
-      if (!result) continue;
-      const songId = await upsertSong(env, bandId, title, result.source, now);
-      songsFetched++;
+      const result = await fetchLines(env, band.name, title, now, lineMaxChars, fresh, opts.force);
+      if (!result) continue; // fully cached — nothing was even attempted
 
-      const inserts = result.lines.map((l) =>
-        lyricLineInsert(env, {
-          id: lineId(band.name, title, l.line),
-          song_id: songId,
-          band_name: band.name,
-          song_title: title,
-          line: l.line,
-          pos: l.pos,
-          candidate: l.candidate,
-        }),
-      );
-      if (inserts.length > 0) {
-        await env.DB.batch(inserts);
-        linesInserted += inserts.length;
+      // A song with no usable lines still has cache stamps to flush, or every run
+      // would retry it. Only a song we actually kept lines from gets a songs row.
+      let inserts = result.stamps;
+      if (result.lines.length > 0) {
+        const songId = await upsertSong(env, bandId, title, result.source, now);
+        songsFetched++;
+        inserts = [
+          ...inserts,
+          ...result.lines.map((l) =>
+            lyricLineInsert(env, {
+              id: lineId(band.name, title, l.line),
+              song_id: songId,
+              band_name: band.name,
+              song_title: title,
+              line: l.line,
+              pos: l.pos,
+              candidate: l.candidate,
+            }),
+          ),
+        ];
+        linesInserted += result.lines.length;
       }
+      if (inserts.length > 0) await env.DB.batch(inserts);
     }
   }
 

@@ -1,31 +1,16 @@
 import { describe, it, expect } from "vitest";
 import {
-  bskyUrl,
   countPosts,
   getDownvotedLineIds,
   isFiltered,
   isVote,
   listPosts,
   parsePostFilter,
+  recordPost,
   setVote,
+  withRun,
 } from "./analytics";
 import type { Env } from "./env";
-
-describe("bskyUrl", () => {
-  it("converts an at:// post uri to a bsky.app permalink", () => {
-    expect(bskyUrl("at://did:plc:abc123/app.bsky.feed.post/3k2aXyZ")).toBe(
-      "https://bsky.app/profile/did:plc:abc123/post/3k2aXyZ",
-    );
-  });
-
-  it("returns null for dry-run rows and unusable input", () => {
-    expect(bskyUrl(null)).toBeNull();
-    expect(bskyUrl(undefined)).toBeNull();
-    expect(bskyUrl("")).toBeNull();
-    expect(bskyUrl("https://example.com/not-an-at-uri")).toBeNull();
-    expect(bskyUrl("at://did:plc:abc/app.bsky.feed.like/3k2a")).toBeNull();
-  });
-});
 
 // Minimal D1 stub that records the SQL and bindings it was given.
 function dbStub(result: unknown, meta: { changes?: number } = {}) {
@@ -204,5 +189,42 @@ describe("vote-driven exclusion", () => {
     const vectorMatches = [{ id: "panned-line" }, { id: "good-line" }];
     const kept = vectorMatches.filter((m) => !excluded.has(m.id));
     expect(kept.map((k) => k.id)).toEqual(["good-line"]);
+  });
+});
+
+describe("analytics never breaks the work", () => {
+  const broken = {
+    DB: {
+      prepare: () => {
+        throw new Error("D1 down");
+      },
+    },
+    DRY_RUN: "true",
+  } as unknown as Env;
+
+  it("swallows a recordPost failure", async () => {
+    // recordPost runs *after* the reply is published. If it threw, the mention
+    // would never be marked handled and the next poll would reply a second time —
+    // bookkeeping causing a visible duplicate.
+    await expect(
+      recordPost(broken, { kind: "reply", text: "x" }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("swallows a getDownvotedLineIds failure and degrades to no exclusions", async () => {
+    await expect(getDownvotedLineIds(broken)).resolves.toEqual(new Set());
+  });
+
+  it("still runs the work, and reports it, when run bookkeeping is down", async () => {
+    const result = await withRun(broken, "poll", "cron", async () => "did the work");
+    expect(result).toBe("did the work");
+  });
+
+  it("propagates the work's own failure rather than hiding it", async () => {
+    await expect(
+      withRun(broken, "poll", "cron", async () => {
+        throw new Error("the actual job failed");
+      }),
+    ).rejects.toThrow("the actual job failed");
   });
 });

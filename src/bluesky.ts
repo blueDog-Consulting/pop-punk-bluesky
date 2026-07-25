@@ -162,6 +162,23 @@ export function parseBskyUrl(input: string): { actor: string; rkey: string } | n
 }
 
 /**
+ * The inverse of `parseBskyUrl`: an at:// post URI as a bsky.app permalink.
+ * Returns null when there is no URI (dry-run rows) or the URI isn't a post —
+ * a like or a follow has no permalink of this shape.
+ *   at://did:plc:abc/app.bsky.feed.post/3k2a -> https://bsky.app/profile/did:plc:abc/post/3k2a
+ *
+ * Lives here rather than in analytics.ts because the record-path format is a
+ * platform concern; keeping it beside the parser means a change to the AT Proto
+ * path shape lands on both directions at once.
+ */
+export function bskyUrl(uri: string | null | undefined): string | null {
+  if (!uri) return null;
+  const m = uri.match(/^at:\/\/([^/]+)\/app\.bsky\.feed\.post\/(.+)$/);
+  if (!m) return null;
+  return `https://bsky.app/profile/${m[1]}/post/${m[2]}`;
+}
+
+/**
  * Resolve a post reference into the same shape the notification poller produces,
  * so a manually-supplied post flows through exactly the same reply path.
  *

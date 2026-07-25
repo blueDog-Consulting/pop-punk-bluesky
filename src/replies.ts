@@ -1,6 +1,6 @@
-import type { Env } from "./env";
+import { botHandle, type Env } from "./env";
 import { listMentions, reply, type MentionNotification } from "./bluesky";
-import { matchLyric, formatSnippet } from "./match";
+import { matchLyric, composeQuote } from "./match";
 import { getNotifCursor, setNotifCursor, isHandled, markHandled } from "./state";
 import { loadSettings, type Settings } from "./settings";
 import { getDownvotedLineIds, recordPost } from "./analytics";
@@ -20,28 +20,16 @@ export function isSafeToAnswer(text: string): boolean {
 }
 
 /** Strip a leading @mention of the bot so it doesn't skew the contextual match. */
-export function cleanPostText(text: string, botHandle: string): string {
-  return text.replace(mentionPattern(botHandle), "").replace(/\s+/g, " ").trim();
+export function cleanPostText(text: string, handle: string): string {
+  return text
+    .replace(new RegExp(`@${handle}\\b`, "gi"), "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export interface PollStats {
   scanned: number;
   answered: number;
-  /** Derived: scanned - answered. Not tracked separately. */
-  skipped: number;
-}
-
-/** Compiled mention-stripping patterns, cached per bot handle. */
-const mentionPatterns = new Map<string, RegExp>();
-function mentionPattern(botHandle: string): RegExp {
-  let re = mentionPatterns.get(botHandle);
-  if (!re) {
-    re = new RegExp(`@${botHandle}\\b`, "gi");
-    mentionPatterns.set(botHandle, re);
-  }
-  // Shared object: reset lastIndex since it's a /g regex.
-  re.lastIndex = 0;
-  return re;
 }
 
 /**
@@ -59,7 +47,7 @@ export async function handleMentions(env: Env): Promise<PollStats> {
   const cursor = await getNotifCursor(env);
   const { mentions, cursor: next } = await listMentions(env, cursor);
   const [settings, exclude] = await Promise.all([settingsP, excludeP]);
-  const botHandle = env.BLUESKY_HANDLE.replace(/^@/, "");
+  const handle = botHandle(env);
 
   // The dedupe checks are independent of each other — one batch, not N serial reads.
   const alreadyHandled = await Promise.all(mentions.map((m) => isHandled(env, m.uri)));
@@ -71,7 +59,7 @@ export async function handleMentions(env: Env): Promise<PollStats> {
   for (const [i, m] of mentions.entries()) {
     scanned++;
     if (alreadyHandled[i]) continue;
-    if ((await replyToPost(env, m, settings, exclude, botHandle)).replied) answered++;
+    if ((await replyToPost(env, m, settings, exclude, handle)).replied) answered++;
     // Nothing later in the loop depends on the mark landing; it is awaited before
     // the cursor advances, which is what keeps the run idempotent.
     marks.push(markHandled(env, m.uri));
@@ -79,7 +67,7 @@ export async function handleMentions(env: Env): Promise<PollStats> {
 
   await Promise.all(marks);
   if (next) await setNotifCursor(env, next);
-  return { scanned, answered, skipped: scanned - answered };
+  return { scanned, answered };
 }
 
 export interface ReplyOutcome {
@@ -102,9 +90,9 @@ export async function replyToPost(
   m: MentionNotification,
   settings: Settings,
   exclude: Set<string>,
-  botHandle: string,
+  handle: string,
 ): Promise<ReplyOutcome> {
-  const text = cleanPostText(m.text, botHandle);
+  const text = cleanPostText(m.text, handle);
 
   if (!text) return { replied: false, reason: "empty" };
   if (!isSafeToAnswer(text)) return { replied: false, reason: "unsafe" };
@@ -112,10 +100,7 @@ export async function replyToPost(
   const match = await matchLyric(env, text, settings, exclude);
   if (!match) return { replied: false, reason: "no-match" };
 
-  const snippet = formatSnippet(
-    { text: match.text, band: match.band, song: match.song },
-    settings.snippetMaxChars,
-  );
+  const snippet = await composeQuote(env, match, settings);
   const ref = await reply(env, snippet, { root: m.root, parent: m.parent });
 
   await recordPost(env, {

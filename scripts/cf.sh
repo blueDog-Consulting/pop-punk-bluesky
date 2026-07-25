@@ -236,34 +236,64 @@ cmd_schema() {
   ok "schema applied"
 }
 
-# Bring an already-created table up to date. schema.sql is all CREATE TABLE IF NOT
-# EXISTS, so it builds a database from scratch but cannot add a column to a
-# deployed one.
+# Bring an already-created database up to date. schema.sql is all CREATE TABLE IF
+# NOT EXISTS, so it builds one from scratch but cannot alter a deployed one.
 #
-# SQLite has no ADD COLUMN IF NOT EXISTS, so "already applied" is read off the
-# error instead. Two errors mean there is nothing to do, and both are expected:
-#
-#   duplicate column name  — this migration already ran
-#   no such table          — fresh database; schema.sql is about to create the
-#                            table with these columns already in it
-#
-# That reading is only sound because each file holds exactly one ADD COLUMN; see
-# migrations/README.md.
+# Applied migrations are tracked in a schema_migrations ledger. The obvious
+# alternative — reading "duplicate column name" out of stderr — forces every
+# migration to be a single ADD COLUMN (nothing else has a recognisable
+# already-applied error), and silently reports an unrelated failure as success if
+# its message happens to contain the same words. The ledger costs one table and
+# removes both problems, so migrations can also drop indexes, backfill, or repair.
+# Run a query and print one column, one row per line. Routed through jq_get's
+# node-reads-stdin helper rather than hand-rolling a fifth copy of it.
+d1_query() {
+  wr d1 execute "$D1_NAME" --remote --json --command "$1" 2>/dev/null |
+    node -e '
+      let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+        try{ const r=JSON.parse(s); for(const row of (r[0]?.results ?? [])) console.log(row[process.argv[1]]); }catch{}
+      });' "$2" || true
+}
+
 run_migrations() {
-  local f name out
+  local f name applied
   shopt -s nullglob
-  for f in migrations/*.sql; do
-    name="$(basename "$f")"
-    if out=$(wr d1 execute "$D1_NAME" --file="./$f" --remote 2>&1); then
-      ok "migration $name applied"
-    elif grep -qiE "duplicate column name|no such table" <<<"$out"; then
-      info "migration $name — nothing to do"
-    else
-      echo "$out" >&2
-      die "migration $name failed"
-    fi
-  done
+  local files=(migrations/*.sql)
   shopt -u nullglob
+  [[ ${#files[@]} -gt 0 ]] || return 0
+
+  # The ledger has to predate schema.sql, since migrations run before it.
+  wr d1 execute "$D1_NAME" --remote --command \
+    "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)" \
+    >/dev/null
+
+  # A brand-new database is baselined, not migrated. schema.sql already creates the
+  # current shape, so replaying history against it would fail on the first
+  # ALTER TABLE — there is no table to alter yet.
+  if [[ "$(d1_query "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = '"'"'table'"'"' AND name = '"'"'lyric_lines'"'"'" "n")" == "0" ]]; then
+    info "fresh database — baselining ${#files[@]} migration(s) against schema.sql"
+    for f in "${files[@]}"; do
+      wr d1 execute "$D1_NAME" --remote --command \
+        "INSERT OR REPLACE INTO schema_migrations (filename, applied_at) VALUES ('"'"'$(basename "$f")'"'"', strftime('"'"'%s'"'"','"'"'now'"'"'))" \
+        >/dev/null
+    done
+    return 0
+  fi
+
+  applied="$(d1_query "SELECT filename FROM schema_migrations" "filename")"
+
+  for f in "${files[@]}"; do
+    name="$(basename "$f")"
+    if grep -qxF "$name" <<<"$applied"; then
+      info "migration $name — already applied"
+      continue
+    fi
+    wr d1 execute "$D1_NAME" --file="./$f" --remote || die "migration $name failed"
+    wr d1 execute "$D1_NAME" --remote --command \
+      "INSERT OR REPLACE INTO schema_migrations (filename, applied_at) VALUES ('"'"'$name'"'"', strftime('"'"'%s'"'"','"'"'now'"'"'))" \
+      >/dev/null
+    ok "migration $name applied"
+  done
 }
 
 cmd_migrate() {
@@ -437,16 +467,15 @@ done
 
 COMMAND="${1:-help}"; shift || true
 
-case "$COMMAND" in
-  help)      cmd_help ;;
-  whoami)    load_credentials; verify_account; cmd_whoami ;;
-  provision) load_credentials; verify_account; cmd_provision ;;
-  schema)    load_credentials; verify_account; cmd_schema ;;
-  migrate)   load_credentials; verify_account; cmd_migrate ;;
-  secrets)   load_credentials; verify_account; cmd_secrets ;;
-  deploy)    load_credentials; verify_account; cmd_deploy "$@" ;;
-  seed)      load_credentials; verify_account; cmd_seed "$@" ;;
-  tail)      load_credentials; verify_account; cmd_tail "$@" ;;
-  run)       load_credentials; verify_account; cmd_run "$@" ;;
-  *)         die "unknown command: $COMMAND (try: $0 help)" ;;
-esac
+[[ "$COMMAND" == "help" ]] && { cmd_help; exit 0; }
+
+# `declare -F` keeps this a whitelist: only a defined cmd_* function is reachable.
+declare -F "cmd_$COMMAND" >/dev/null || die "unknown command: $COMMAND (try: $0 help)"
+
+# Account pinning is the entire reason this script exists, so it happens once here
+# rather than being repeated on every arm. Spelled per-command, a new command added
+# without the preamble would run against whatever OAuth session wrangler had
+# cached — deploying to the wrong account with no error at all.
+load_credentials
+verify_account
+"cmd_$COMMAND" "$@"
