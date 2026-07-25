@@ -263,17 +263,37 @@ cmd_deploy() {
   ok "deployed"
 }
 
+# seed [URL] [maxBands] [tracksPerBand]
+#
+# An explicit URL wins; auto-detection is only a convenience, so a failure to
+# sniff the deployed hostname must not override an argument the caller gave.
 cmd_seed() {
   banner
-  local host key
-  host="$(wr deployments list 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1 || true)"
-  [[ -n "$host" ]] || die "could not determine the deployed URL — pass it as: $0 seed https://your-worker.workers.dev"
-  [[ $# -gt 0 ]] && host="$1"
+  local host="${1:-}" bands="${2:-}" tracks="${3:-}" key qs
+
+  if [[ -z "$host" ]]; then
+    host="$(wr deployments list 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1 || true)"
+    [[ -n "$host" ]] || die "could not determine the deployed URL.
+  Pass it explicitly:  $0 seed https://your-worker.workers.dev"
+  fi
+  host="${host%/}"
+
   key="${MANUAL_TRIGGER_KEY:-}"
   [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
-  info "building corpus"; curl -fsS "$host/run/build-corpus?key=$key" | head -20
-  info "embedding";       curl -fsS "$host/run/embed?key=$key" | head -20
-  ok "seeded — check $host/dashboard?key=…"
+
+  # Bounded first runs are polite: we don't rate-limit MusicBrainz, which asks
+  # for ~1 req/sec, and the full band list is 79 lookups.
+  qs=""
+  [[ -n "$bands" ]] && qs="$qs&maxBands=$bands"
+  [[ -n "$tracks" ]] && qs="$qs&tracksPerBand=$tracks"
+
+  info "building corpus${qs:+ (${qs#&})}"
+  curl -fsS "$host/run/build-corpus?key=$key$qs" || die "build-corpus failed"
+  echo
+  info "embedding"
+  curl -fsS "$host/run/embed?key=$key" || die "embed failed"
+  echo
+  ok "seeded — dashboard: $host/dashboard?key=<your key>"
 }
 
 cmd_tail() { banner; wr tail "$@"; }
@@ -292,7 +312,8 @@ ${B}Commands${RST}
   schema      Apply $SCHEMA_FILE to the remote D1 database
   secrets     Set the Worker secrets (${SECRET_NAMES[*]})
   deploy      Typecheck, test, then deploy
-  seed [URL]  Call /run/build-corpus and /run/embed on the deployed Worker
+  seed [URL] [maxBands] [tracksPerBand]
+              Build the corpus and embed it. Start small: seed <url> 3 3
   tail        Stream live logs
   run ...     Any other wrangler command, with this account pinned
   help        This message
