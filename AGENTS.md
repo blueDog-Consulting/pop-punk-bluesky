@@ -99,6 +99,7 @@ pathology, slightly cheaper).
 | `src/lyrics/corpus.ts` | `buildCorpus`, `embedPending`, `lineId` |
 | `src/state.ts` | KV session/cursor/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
+| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / secrets / deploy / seed) |
 
 ## Commands
 
@@ -107,8 +108,14 @@ npm install
 npm test          # vitest run (one-shot; do NOT rely on the vitest UI server)
 npm run typecheck # tsc --noEmit — must stay clean
 npm run dev       # wrangler dev (local D1/Vectorize/KV)
-npm run deploy    # wrangler deploy
+npm run deploy    # ./scripts/cf.sh deploy
 ```
+
+**Never invoke `wrangler` directly for anything that touches a remote account.** The
+user has multiple Cloudflare accounts, so a bare `wrangler deploy` can hit the wrong
+one via a cached OAuth session. Go through `./scripts/cf.sh`, which requires an
+explicit API token + account id and confirms the target first. Real tokens live in
+`.cloudflare/*.env` (git-ignored) — never read, echo, or commit them.
 
 Always run `npm test` and `npm run typecheck` before committing; both must pass.
 

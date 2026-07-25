@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+#
+# Account-pinned wrangler wrapper.
+#
+# With multiple Cloudflare accounts, `wrangler login` is ambiguous: it picks up
+# whichever OAuth session happens to be cached. Setting CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID makes wrangler ignore the cached login entirely, so every
+# command here targets exactly the account you asked for.
+#
+# Usage:  ./scripts/cf.sh [-p PROFILE] <command> [args...]
+# Run     ./scripts/cf.sh help     for the command list.
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+WRANGLER_CONFIG="wrangler.jsonc"
+SCHEMA_FILE="schema.sql"
+D1_NAME="pop_punk_bluesky"
+VECTORIZE_INDEX="pop-punk-lyrics"
+VECTORIZE_DIMS=1024
+VECTORIZE_METRIC="cosine"
+KV_BINDING="STATE"
+SECRET_NAMES=(BLUESKY_HANDLE BLUESKY_APP_PASSWORD MANUAL_TRIGGER_KEY)
+
+# ---- output helpers ----------------------------------------------------------
+
+if [[ -t 1 ]]; then
+  B=$'\033[1m'; DIM=$'\033[2m'; RED=$'\033[31m'; GRN=$'\033[32m'; YLW=$'\033[33m'; RST=$'\033[0m'
+else
+  B=""; DIM=""; RED=""; GRN=""; YLW=""; RST=""
+fi
+
+info() { printf '%s==>%s %s\n' "$B" "$RST" "$*"; }
+ok()   { printf '%s  ok%s %s\n' "$GRN" "$RST" "$*"; }
+warn() { printf '%swarn%s %s\n' "$YLW" "$RST" "$*" >&2; }
+die()  { printf '%serror%s %s\n' "$RED" "$RST" "$*" >&2; exit 1; }
+
+# Never print a token. 40-char Cloudflare tokens -> "abcd…wxyz".
+mask() { local v="${1:-}"; [[ ${#v} -le 8 ]] && printf '********' || printf '%s…%s' "${v:0:4}" "${v: -4}"; }
+
+# ---- credential loading -----------------------------------------------------
+
+PROFILE="${CF_PROFILE:-}"
+
+# Resolve a value that may be a 1Password secret reference, so profile files can
+# hold `op://vault/item/field` instead of a literal token.
+resolve_secret() {
+  local v="$1"
+  if [[ "$v" == op://* ]]; then
+    command -v op >/dev/null 2>&1 || die "value is an op:// reference but the 1Password CLI ('op') is not installed"
+    op read "$v" 2>/dev/null || die "could not read $v via 'op read' (is your 1Password session unlocked?)"
+  else
+    printf '%s' "$v"
+  fi
+}
+
+# Precedence: already-exported env vars > profile file > error.
+load_credentials() {
+  if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+    local file
+    if [[ -n "$PROFILE" ]]; then
+      file=".cloudflare/${PROFILE}.env"
+      [[ -f "$file" ]] || die "no profile at $file — copy .cloudflare/example.env and fill it in"
+    else
+      file=".cloudflare/default.env"
+      if [[ ! -f "$file" ]]; then
+        die "no credentials.
+  Either export CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID,
+  or create $file (see .cloudflare/example.env), or pass -p <profile>.
+  Available profiles:$(ls .cloudflare/*.env 2>/dev/null | sed 's#.cloudflare/##;s#.env##' | grep -v '^example$' | tr '\n' ' ' | sed 's/^/ /' || echo ' none')"
+      fi
+    fi
+    # shellcheck disable=SC1090
+    set -a; source "$file"; set +a
+    LOADED_FROM="$file"
+  else
+    LOADED_FROM="environment"
+  fi
+
+  [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]] || die "CLOUDFLARE_API_TOKEN is not set (from $LOADED_FROM)"
+  [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]] || die "CLOUDFLARE_ACCOUNT_ID is not set (from $LOADED_FROM)"
+
+  CLOUDFLARE_API_TOKEN="$(resolve_secret "$CLOUDFLARE_API_TOKEN")"
+  export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+  # Stop wrangler falling back to a cached OAuth login if the token is rejected.
+  export CLOUDFLARE_API_TOKEN_ONLY=1
+}
+
+api() {
+  curl -sS -X "${2:-GET}" \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    -H "Content-Type: application/json" \
+    "https://api.cloudflare.com/client/v4$1"
+}
+
+jq_get() { node -e '
+  let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+    try { const o=JSON.parse(s); process.stdout.write(String(eval("o"+process.argv[1]) ?? "")); }
+    catch { process.exit(1); }
+  });' "$1"; }
+
+# Verify the token works AND that it can see the requested account. This runs
+# before every mutating command so a wrong-account deploy fails up front.
+#
+# Transport failure and an API rejection are reported differently: a proxy or DNS
+# problem is not a bad token, and conflating them sends you hunting the wrong bug.
+verify_account() {
+  local res rc msg
+  set +e
+  res="$(api "/accounts/$CLOUDFLARE_ACCOUNT_ID" 2>&1)"
+  rc=$?
+  set -e
+
+  if (( rc != 0 )); then
+    die "could not reach the Cloudflare API (curl exit $rc) — this is a network problem, not a credentials problem.
+  ${res:-no response}"
+  fi
+
+  if [[ "$(printf '%s' "$res" | jq_get '.success' || echo false)" != "true" ]]; then
+    msg="$(printf '%s' "$res" | jq_get '.errors[0].message' || true)"
+    die "token cannot access account $CLOUDFLARE_ACCOUNT_ID${msg:+ — $msg}
+  Token: $(mask "$CLOUDFLARE_API_TOKEN") (from $LOADED_FROM)
+  Check the account id, and that the token is scoped to this account.
+  List the accounts this token can see:
+    curl -sS -H \"Authorization: Bearer \\\$CLOUDFLARE_API_TOKEN\" \\
+      https://api.cloudflare.com/client/v4/accounts"
+  fi
+
+  ACCOUNT_NAME="$(printf '%s' "$res" | jq_get '.result.name')"
+  ACCOUNT_LABEL="${ACCOUNT_NAME:-unnamed} ($CLOUDFLARE_ACCOUNT_ID)"
+}
+
+banner() {
+  printf '%s\n' "${DIM}account:${RST} ${B}${ACCOUNT_LABEL}${RST}  ${DIM}token:${RST} $(mask "$CLOUDFLARE_API_TOKEN")  ${DIM}via:${RST} $LOADED_FROM"
+}
+
+confirm() {
+  [[ "${ASSUME_YES:-0}" == "1" ]] && return 0
+  local reply
+  printf '%s%s%s [y/N] ' "$B" "$1" "$RST"
+  read -r reply
+  [[ "$reply" =~ ^[Yy]$ ]] || die "aborted"
+}
+
+wr() { npx wrangler "$@"; }
+
+# ---- commands ---------------------------------------------------------------
+
+cmd_whoami() {
+  banner
+  info "Worker bindings visible to this account:"
+  wr kv namespace list 2>/dev/null | node -e '
+    let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+      try{ for(const n of JSON.parse(s)) console.log("  kv        ", n.title, n.id); }catch{}
+    });' || true
+  wr d1 list --json 2>/dev/null | node -e '
+    let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+      try{ for(const d of JSON.parse(s)) console.log("  d1        ", d.name, d.uuid); }catch{}
+    });' || true
+  wr vectorize list 2>/dev/null | sed 's/^/  vectorize  /' || true
+}
+
+# Look up a resource id by name from wrangler's JSON listings, so we never parse
+# the (less stable) output of the `create` commands.
+kv_id_for()   { wr kv namespace list 2>/dev/null | node -e '
+  let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+    try{ const m=JSON.parse(s).find(n=>n.title.endsWith(process.argv[1])); process.stdout.write(m?m.id:""); }catch{}
+  });' "$1"; }
+d1_id_for()   { wr d1 list --json 2>/dev/null | node -e '
+  let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+    try{ const m=JSON.parse(s).find(d=>d.name===process.argv[1]); process.stdout.write(m?m.uuid:""); }catch{}
+  });' "$1"; }
+
+# Patch an id into wrangler.jsonc by targeted replacement — the file is JSONC
+# with comments, so a JSON parse/stringify round trip would strip them.
+patch_config() {
+  local key="$1" value="$2"
+  node -e '
+    const fs=require("fs"), [f,key,val]=process.argv.slice(1);
+    let s=fs.readFileSync(f,"utf8");
+    const re=new RegExp(`("${key}"\\\\s*:\\\\s*)"[^"]*"`);
+    if(!re.test(s)){ console.error(`no "${key}" field in ${f}`); process.exit(1); }
+    const cur=s.match(re)[0];
+    if(cur.includes(`"${val}"`)){ console.log(`  ${key} already ${val}`); process.exit(0); }
+    fs.writeFileSync(f, s.replace(re, `$1"${val}"`));
+    console.log(`  ${key} -> ${val}`);
+  ' "$WRANGLER_CONFIG" "$key" "$value"
+}
+
+cmd_provision() {
+  banner
+  confirm "Create KV / D1 / Vectorize resources in ${ACCOUNT_LABEL}?"
+
+  info "KV namespace ($KV_BINDING)"
+  wr kv namespace create "$KV_BINDING" >/dev/null 2>&1 || true
+  local kv_id; kv_id="$(kv_id_for "$KV_BINDING")"
+  [[ -n "$kv_id" ]] || die "could not find the KV namespace after creating it"
+  patch_config "id" "$kv_id"
+
+  info "D1 database ($D1_NAME)"
+  wr d1 create "$D1_NAME" >/dev/null 2>&1 || true
+  local d1_id; d1_id="$(d1_id_for "$D1_NAME")"
+  [[ -n "$d1_id" ]] || die "could not find the D1 database after creating it"
+  patch_config "database_id" "$d1_id"
+
+  info "Vectorize index ($VECTORIZE_INDEX, ${VECTORIZE_DIMS}d, $VECTORIZE_METRIC)"
+  if wr vectorize list 2>/dev/null | grep -q "$VECTORIZE_INDEX"; then
+    echo "  already exists"
+  else
+    wr vectorize create "$VECTORIZE_INDEX" \
+      --dimensions="$VECTORIZE_DIMS" --metric="$VECTORIZE_METRIC"
+  fi
+
+  ok "resources provisioned and $WRANGLER_CONFIG updated"
+  warn "commit the updated $WRANGLER_CONFIG — the ids are not secret"
+}
+
+cmd_schema() {
+  banner
+  confirm "Apply $SCHEMA_FILE to remote D1 '$D1_NAME' in ${ACCOUNT_LABEL}?"
+  wr d1 execute "$D1_NAME" --file="./$SCHEMA_FILE" --remote
+  ok "schema applied"
+}
+
+cmd_secrets() {
+  banner
+  info "Setting Worker secrets (input is hidden, values are never echoed)"
+  for name in "${SECRET_NAMES[@]}"; do
+    local value
+    printf '  %s: ' "$name"
+    read -rs value; echo
+    if [[ -z "$value" ]]; then
+      echo "    (skipped)"
+      continue
+    fi
+    printf '%s' "$value" | wr secret put "$name" >/dev/null
+    echo "    set ($(mask "$value"))"
+    unset value
+  done
+  ok "secrets updated"
+}
+
+cmd_deploy() {
+  grep -q "REPLACE_WITH" "$WRANGLER_CONFIG" &&
+    die "$WRANGLER_CONFIG still has REPLACE_WITH_* placeholders — run: $0 provision"
+
+  info "typecheck"; npm run --silent typecheck
+  info "tests";     npm test --silent
+  banner
+  confirm "Deploy to ${ACCOUNT_LABEL}?"
+  wr deploy "$@"
+  ok "deployed"
+}
+
+cmd_seed() {
+  banner
+  local host key
+  host="$(wr deployments list 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1 || true)"
+  [[ -n "$host" ]] || die "could not determine the deployed URL — pass it as: $0 seed https://your-worker.workers.dev"
+  [[ $# -gt 0 ]] && host="$1"
+  key="${MANUAL_TRIGGER_KEY:-}"
+  [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set (add it to your profile file) to call the guarded routes"
+  info "building corpus"; curl -fsS "$host/run/build-corpus?key=$key" | head -20
+  info "embedding";       curl -fsS "$host/run/embed?key=$key" | head -20
+  ok "seeded — check $host/dashboard?key=…"
+}
+
+cmd_tail() { banner; wr tail "$@"; }
+
+cmd_run() { banner; wr "$@"; }
+
+cmd_help() {
+  cat <<EOF
+${B}Account-pinned wrangler wrapper${RST}
+
+  ./scripts/cf.sh [-p PROFILE] [-y] <command>
+
+${B}Commands${RST}
+  whoami      Verify the token and list this account's KV / D1 / Vectorize resources
+  provision   Create KV + D1 + Vectorize, and write their ids into $WRANGLER_CONFIG
+  schema      Apply $SCHEMA_FILE to the remote D1 database
+  secrets     Set the Worker secrets (${SECRET_NAMES[*]})
+  deploy      Typecheck, test, then deploy
+  seed [URL]  Call /run/build-corpus and /run/embed on the deployed Worker
+  tail        Stream live logs
+  run ...     Any other wrangler command, with this account pinned
+  help        This message
+
+${B}Flags${RST}
+  -p PROFILE  Use .cloudflare/PROFILE.env  (or set CF_PROFILE)
+  -y          Skip confirmation prompts
+
+${B}Credentials${RST}
+  Precedence: exported CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID,
+  then .cloudflare/<profile>.env, then .cloudflare/default.env.
+  Values may be 1Password references (op://vault/item/field).
+
+${B}First run${RST}
+  cp .cloudflare/example.env .cloudflare/default.env   # then edit
+  ./scripts/cf.sh whoami
+  ./scripts/cf.sh provision
+  ./scripts/cf.sh schema
+  ./scripts/cf.sh secrets
+  ./scripts/cf.sh deploy
+EOF
+}
+
+# ---- arg parsing ------------------------------------------------------------
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p|--profile) PROFILE="${2:?-p needs a profile name}"; shift 2 ;;
+    -y|--yes)     ASSUME_YES=1; shift ;;
+    -h|--help|help) cmd_help; exit 0 ;;
+    --) shift; break ;;
+    -*) die "unknown flag: $1 (try: $0 help)" ;;
+    *) break ;;
+  esac
+done
+
+COMMAND="${1:-help}"; shift || true
+
+case "$COMMAND" in
+  help)      cmd_help ;;
+  whoami)    load_credentials; verify_account; cmd_whoami ;;
+  provision) load_credentials; verify_account; cmd_provision ;;
+  schema)    load_credentials; verify_account; cmd_schema ;;
+  secrets)   load_credentials; verify_account; cmd_secrets ;;
+  deploy)    load_credentials; verify_account; cmd_deploy "$@" ;;
+  seed)      load_credentials; verify_account; cmd_seed "$@" ;;
+  tail)      load_credentials; verify_account; cmd_tail "$@" ;;
+  run)       load_credentials; verify_account; cmd_run "$@" ;;
+  *)         die "unknown command: $COMMAND (try: $0 help)" ;;
+esac

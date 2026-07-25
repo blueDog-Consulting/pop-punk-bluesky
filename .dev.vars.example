@@ -1,5 +1,8 @@
 # Copy to `.dev.vars` for local `wrangler dev`. Never commit real values.
 # In production these are set with `wrangler secret put <NAME>`.
+#
+# IMPORTANT: everything in this file becomes a *Worker runtime binding* — it shows
+# up in `env` inside src/. Only put things the Worker code actually reads here.
 
 BLUESKY_HANDLE="your-bot.bsky.social"
 BLUESKY_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
@@ -7,6 +10,18 @@ BLUESKY_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
 # Shared secret required by the manual HTTP routes (?key=...).
 MANUAL_TRIGGER_KEY="choose-a-long-random-string"
 
-# Cloudflare Configuration
-CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id_here
-CLOUDFLARE_API_TOKEN=your_cloudflare_api_token_here  # Ensure this token has the necessary permissions for Workers and KV
+# ---------------------------------------------------------------------------
+# Cloudflare deploy credentials do NOT belong in this file.
+#
+# CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN go in .cloudflare/<profile>.env
+# and are read by ./scripts/cf.sh. Two reasons:
+#
+#   1. Wrangler does not authenticate from .dev.vars. This file only populates
+#      Worker bindings for `wrangler dev`, so a token here would not pin the
+#      account for `wrangler deploy` — the thing you actually want.
+#   2. It would hand a token with Edit permissions on Workers/KV/D1/Vectorize to
+#      request-handling code that has no use for it. The Worker should never be
+#      able to reach the account-management API.
+#
+# See README "Setup", or run: ./scripts/cf.sh help
+# ---------------------------------------------------------------------------

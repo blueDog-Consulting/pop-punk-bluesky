@@ -98,53 +98,57 @@ schema.sql            D1 schema
 
 Requires Node 18+ and a Cloudflare account with Workers AI, Vectorize, D1, and KV.
 
-```bash
-npm install
-npx wrangler login
-```
+Deployment goes through **`./scripts/cf.sh`**, which pins every wrangler command to
+one specific Cloudflare account. If you have several accounts, `wrangler login` is
+ambiguous — it uses whichever OAuth session happens to be cached. Setting
+`CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` makes wrangler ignore that cache,
+and the script prints the resolved account (and asks for confirmation) before
+anything mutating.
 
 ### 1. Create the Bluesky bot account
 
-Create a dedicated account for the bot, then generate an **App Password** (Settings → Privacy and Security →
-App Passwords). Use the app password — never the account password.
+Create a dedicated account for the bot, then generate an **App Password**
+(Settings -> Privacy and Security -> App Passwords). Use the app password, never
+the account password.
 
-### 2. Create the Cloudflare resources
-
-```bash
-# KV namespace
-npx wrangler kv namespace create STATE
-
-# D1 database, then apply the schema
-npx wrangler d1 create pop_punk_bluesky
-npx wrangler d1 execute pop_punk_bluesky --file=./schema.sql --remote
-
-# Vectorize index (must match the embedding model's 1024 dims)
-npx wrangler vectorize create pop-punk-lyrics --dimensions=1024 --metric=cosine
-```
-
-Copy the returned **KV id** and **D1 database_id** into `wrangler.jsonc` (replace the `REPLACE_WITH_*`
-placeholders).
-
-### 3. Set secrets
+### 2. Add a Cloudflare profile
 
 ```bash
-npx wrangler secret put BLUESKY_HANDLE          # e.g. your-bot.bsky.social
-npx wrangler secret put BLUESKY_APP_PASSWORD    # the app password from step 1
-npx wrangler secret put MANUAL_TRIGGER_KEY      # a long random string; guards the /run/* routes
+cp .cloudflare/example.env .cloudflare/default.env   # then fill it in
 ```
 
-### 4. Seed the corpus and deploy
+Create the API token at <https://dash.cloudflare.com/profile/api-tokens> with
+**Edit** on Workers Scripts, Workers KV, D1 and Vectorize, plus **Read** on
+Workers AI. `.cloudflare/` is git-ignored apart from the example. Values may be
+1Password references (`op://vault/item/field`), resolved with `op read` at runtime.
+
+Multiple accounts get one file each, selected with `-p`:
 
 ```bash
-npx wrangler deploy
-
-# Build the lyric corpus (repeat until it stops adding lines), then embed:
-curl "https://<your-worker>.workers.dev/run/build-corpus?key=$MANUAL_TRIGGER_KEY"
-curl "https://<your-worker>.workers.dev/run/embed?key=$MANUAL_TRIGGER_KEY"
+cp .cloudflare/example.env .cloudflare/personal.env
+./scripts/cf.sh -p personal whoami
 ```
 
-The bot starts in **`DRY_RUN` mode** (composes and logs posts without sending). Watch a full cron cycle with
-`npx wrangler tail`, then flip it live by setting `DRY_RUN` to `"false"` in `wrangler.jsonc` and redeploying.
+### 3. Provision, configure, deploy
+
+```bash
+npm install
+./scripts/cf.sh whoami       # verify the token and see the account's resources
+./scripts/cf.sh provision    # create KV + D1 + Vectorize, write ids into wrangler.jsonc
+./scripts/cf.sh schema       # apply schema.sql to the remote D1
+./scripts/cf.sh secrets      # set BLUESKY_HANDLE / BLUESKY_APP_PASSWORD / MANUAL_TRIGGER_KEY
+./scripts/cf.sh deploy       # typecheck + test, then deploy
+./scripts/cf.sh seed         # build the corpus and embed it
+```
+
+`provision` writes the generated KV and D1 ids into `wrangler.jsonc` (they aren't
+secret — commit them). Every command takes `-p PROFILE` to choose an account and
+`-y` to skip confirmations; `./scripts/cf.sh run <anything>` passes an arbitrary
+wrangler command through with the account still pinned.
+
+The bot starts in **`DRY_RUN` mode** (composes and logs posts without sending).
+Watch a full cron cycle with `./scripts/cf.sh tail`, then flip it live by setting
+`DRY_RUN` to `"false"` in `wrangler.jsonc` and redeploying.
 
 ## Local development
 
@@ -173,8 +177,9 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 ```bash
 npm test          # vitest unit tests
 npm run typecheck # tsc --noEmit
-npm run dev       # wrangler dev
-npm run deploy    # wrangler deploy
+npm run dev       # wrangler dev (local, no account needed)
+npm run deploy    # ./scripts/cf.sh deploy
+npm run cf -- help    # all account-pinned commands
 ```
 
 ## Configuration
