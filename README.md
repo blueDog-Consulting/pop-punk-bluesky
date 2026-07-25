@@ -17,7 +17,13 @@ When someone @mentions the bot, it reads their post, finds the lyric line that b
 
 - **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings,
   `@cf/baai/bge-reranker-base` to re-score candidates, and `@cf/google/gemma-4-26b-a4b-it` to choose the
-  best-fitting line.
+  best-fitting line. The final pick is requested as a **structured JSON output**, with a text-parsing fallback
+  for models that don't support `response_format`.
+
+Model notes: the embedding model is the cheapest 1024-dim option (matching the Vectorize index, so it can be
+swapped for `@cf/baai/bge-m3` with no reindex); `bge-reranker-base` is currently the only reranker on Workers
+AI; and the text model only has to pick 1 of N short candidates, so a mid-tier model is the sweet spot —
+bigger agentic/coding models cost more for no benefit here. All three ids are `wrangler.jsonc` vars.
 
 Retrieval is deliberately two-stage. Vector search alone compares embeddings computed independently, so it
 returns lines that are *topically* near the post; the cross-encoder reads the post and each candidate

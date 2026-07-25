@@ -56,8 +56,15 @@ Both `rerank()` and `pickBestLyric()` **degrade instead of throwing** — rerank
 order, and an unparseable LLM response falls back to the top candidate. Preserve that: a bad model response
 should cost reply quality, never drop the reply.
 
-The configured text model has a **thinking mode**, so `parseChoice()` strips `<think>` blocks and takes the
-*last* committed JSON object. Don't "simplify" that back to a first-match regex.
+The pick is requested with **Workers AI structured output** (`response_format: json_schema`), so the
+`{choice, reason}` shape is enforced by the platform. If the model rejects that parameter the call is retried
+once without it — keep that degradation path: it's what makes the model id in `wrangler.jsonc` swappable
+without knowing whether a given model supports JSON mode.
+
+The configured text model also has a **thinking mode**, so the text path remains defensive: `parseChoice()`
+strips `<think>` blocks and takes the *last* committed JSON object, and `readChoice()` handles the object /
+string / top-level shapes. Don't "simplify" these back to a first-match regex — they're the fallback for
+models that ignore the schema.
 
 ## Module map
 
