@@ -72,19 +72,24 @@ export interface RunRow {
 // ---- writes ------------------------------------------------------------------
 
 /**
- * Persist a composed post. `dry_run` and `created_at` are derived here rather than
- * asked of every caller.
+ * Insert one composed post, ignoring a repeat of the same uri.
+ * `dry_run` and `created_at` are derived in recordPost, not asked of callers.
+ *
+ * `idx_posts_uri` is a PARTIAL unique index (`WHERE uri IS NOT NULL`, so dry runs
+ * — which have no uri — can all be recorded). SQLite only matches a conflict
+ * target to a partial index when the index's predicate is repeated here; without
+ * the WHERE clause it raises "ON CONFLICT clause does not match any PRIMARY KEY
+ * or UNIQUE constraint". Exported so a test can run it against the real schema.
  */
-export async function recordPost(env: Env, p: RecordPostInput): Promise<void> {
-  // ON CONFLICT keeps re-delivery of the same post from creating duplicates.
-  await env.DB.prepare(
-    `INSERT INTO posts (
+export const RECORD_POST_SQL = `INSERT INTO posts (
        uri, cid, kind, text, line_id, band_name, song_title,
        vector_score, rerank_score, pick_reason, text_model,
        reply_to_uri, reply_to_handle, reply_to_text, dry_run, created_at
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(uri) DO NOTHING`,
-  )
+     ON CONFLICT(uri) WHERE uri IS NOT NULL DO NOTHING`;
+
+export async function recordPost(env: Env, p: RecordPostInput): Promise<void> {
+  await env.DB.prepare(RECORD_POST_SQL)
     .bind(
       ...[
         p.uri, p.cid, p.kind, p.text, p.lineId, p.bandName, p.songTitle,
