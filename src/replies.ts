@@ -67,7 +67,14 @@ async function answerOne(env: Env, m: MentionNotification): Promise<boolean> {
   await reply(env, snippet, { root: m.root, parent: m.parent });
   console.log(
     "reply:",
-    JSON.stringify({ to: m.authorHandle, band: match.band, song: match.song, score: match.score, reason: match.reason }),
+    JSON.stringify({
+      to: m.authorHandle,
+      band: match.band,
+      song: match.song,
+      score: match.score,
+      rerankScore: match.rerankScore,
+      reason: match.reason,
+    }),
   );
   return true;
 }

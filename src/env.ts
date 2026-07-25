@@ -12,7 +12,9 @@ export interface Env {
   DRY_RUN: string;
   AI_TEXT_MODEL: string;
   AI_EMBED_MODEL: string;
+  AI_RERANK_MODEL: string;
   MATCH_TOP_K: string;
+  RERANK_TOP_N: string;
   SNIPPET_MAX_CHARS: string;
 
   // Secrets
@@ -25,4 +27,6 @@ export const isDryRun = (env: Env): boolean => env.DRY_RUN !== "false";
 export const snippetMaxChars = (env: Env): number =>
   Number.parseInt(env.SNIPPET_MAX_CHARS || "150", 10);
 export const matchTopK = (env: Env): number =>
-  Number.parseInt(env.MATCH_TOP_K || "8", 10);
+  Number.parseInt(env.MATCH_TOP_K || "25", 10);
+export const rerankTopN = (env: Env): number =>
+  Number.parseInt(env.RERANK_TOP_N || "4", 10);

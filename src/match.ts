@@ -1,19 +1,25 @@
 import type { Env } from "./env";
-import { matchTopK } from "./env";
-import { embed, pickBestLyric, type Candidate } from "./ai";
+import { matchTopK, rerankTopN } from "./env";
+import { embed, rerank, pickBestLyric, type Candidate } from "./ai";
 
 export interface Match {
   id: string;
   line: string;
   band: string;
   song: string;
+  /** Vectorize similarity score for the chosen line. */
   score: number;
+  /** Cross-encoder relevance score for the chosen line. */
+  rerankScore: number;
   reason: string;
 }
 
 /**
  * Contextual lyric match for a Bluesky post:
- *   embed(post) -> Vectorize top-K -> Workers AI picks the single best line.
+ *   embed(post) -> Vectorize top-K -> cross-encoder rerank -> LLM picks the best line.
+ *
+ * The wide Vectorize recall gives the reranker plenty to work with; the reranker
+ * then cheaply discards the near-misses so the LLM only judges a short list.
  * Returns null if the corpus has no usable candidates.
  */
 export async function matchLyric(env: Env, postText: string): Promise<Match | null> {
@@ -39,8 +45,12 @@ export async function matchLyric(env: Env, postText: string): Promise<Match | nu
 
   if (candidates.length === 0) return null;
 
-  const picked = await pickBestLyric(env, cleaned, candidates);
-  const chosen = candidates.find((c) => c.id === picked.id) ?? candidates[0];
+  // Narrow the wide recall set down to the few genuinely relevant lines.
+  const shortlist = await rerank(env, cleaned, candidates, rerankTopN(env));
+  if (shortlist.length === 0) return null;
+
+  const picked = await pickBestLyric(env, cleaned, shortlist);
+  const chosen = shortlist.find((c) => c.id === picked.id) ?? shortlist[0];
 
   return {
     id: chosen.id,
@@ -48,6 +58,7 @@ export async function matchLyric(env: Env, postText: string): Promise<Match | nu
     band: chosen.band,
     song: chosen.song,
     score: scoreById.get(chosen.id) ?? 0,
+    rerankScore: chosen.rerankScore,
     reason: picked.reason,
   };
 }

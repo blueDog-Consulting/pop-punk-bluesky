@@ -10,13 +10,20 @@ When someone @mentions the bot, it reads their post, finds the lyric line that b
 ## How it works
 
 ```
-@mention ─▶ embed post (Workers AI) ─▶ Vectorize top-K lyric lines ─▶ Workers AI picks best ─▶ reply w/ credit
+@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ cross-encoder rerank to 4 ─▶ LLM picks best ─▶ reply w/ credit
    cron  ─▶ pick a corpus line ─▶ original post w/ credit
    cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ short lines ─▶ Vectorize + D1
 ```
 
-- **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings, `@cf/qwen/qwen3-30b-a3b-fp8` to choose the
+- **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings,
+  `@cf/baai/bge-reranker-base` to re-score candidates, and `@cf/google/gemma-4-26b-a4b-it` to choose the
   best-fitting line.
+
+Retrieval is deliberately two-stage. Vector search alone compares embeddings computed independently, so it
+returns lines that are *topically* near the post; the cross-encoder reads the post and each candidate
+*together* and is much better at judging which line actually lands. Reranking costs a fraction of an LLM call,
+so widening Vectorize recall to 25 and letting the reranker discard the near-misses improves quality while
+keeping the LLM prompt short.
 - **Vectorize** — semantic index over short candidate lyric lines.
 - **D1** — band/song metadata, the lyric-line corpus, and a fetch cache.
 - **KV** — Bluesky session tokens, the notification cursor, and dedupe sets.
@@ -133,8 +140,10 @@ Tune in `wrangler.jsonc` without code changes:
 
 - **`triggers.crons`** — poll interval, post time, corpus-refresh schedule.
 - **`DRY_RUN`** — `"true"` (default) logs instead of posting.
-- **`AI_TEXT_MODEL` / `AI_EMBED_MODEL`** — Workers AI model ids (keep embed dims in sync with the Vectorize index).
-- **`MATCH_TOP_K`** — how many candidate lines the LLM chooses from.
+- **`AI_TEXT_MODEL` / `AI_EMBED_MODEL` / `AI_RERANK_MODEL`** — Workers AI model ids (keep embed dims in sync
+  with the Vectorize index — currently 1024).
+- **`MATCH_TOP_K`** — Vectorize recall width (candidates fed to the reranker).
+- **`RERANK_TOP_N`** — how many reranked lines the LLM chooses from.
 - **`SNIPPET_MAX_CHARS`** — max snippet length (kept short for copyright safety).
 
 Add or remove bands in `data/bands.json` (metadata only) and re-run `build-corpus`.

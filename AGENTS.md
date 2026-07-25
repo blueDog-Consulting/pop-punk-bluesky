@@ -43,10 +43,21 @@ Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 ### Data flow
 
 ```
-reply:   @mention -> embed post (AI) -> Vectorize top-K -> AI picks best line -> reply w/ attribution
+reply:   @mention -> embed post -> Vectorize topK -> rerank to topN -> LLM picks -> reply w/ attribution
 post:    cron -> random corpus line (recent-use dedupe) -> original post
 corpus:  cron -> MusicBrainz track titles -> lyrics API -> short lines -> embed -> Vectorize + D1
 ```
+
+Retrieval is two-stage on purpose: wide vector recall (`MATCH_TOP_K`), then a cross-encoder
+(`AI_RERANK_MODEL`) narrows to `RERANK_TOP_N` before the LLM makes the final call. The reranker is ~20x
+cheaper than an LLM call and better at relevance, so widen recall rather than trusting vector search alone.
+
+Both `rerank()` and `pickBestLyric()` **degrade instead of throwing** — reranker failure falls back to vector
+order, and an unparseable LLM response falls back to the top candidate. Preserve that: a bad model response
+should cost reply quality, never drop the reply.
+
+The configured text model has a **thinking mode**, so `parseChoice()` strips `<think>` blocks and takes the
+*last* committed JSON object. Don't "simplify" that back to a first-match regex.
 
 ## Module map
 
@@ -55,8 +66,8 @@ corpus:  cron -> MusicBrainz track titles -> lyrics API -> short lines -> embed 
 | `src/index.ts` | Cron router + guarded HTTP routes |
 | `src/env.ts` | `Env` interface + `isDryRun`/`snippetMaxChars`/`matchTopK` helpers |
 | `src/bluesky.ts` | Auth (session cached in KV, auto-refresh on 401), `post`/`reply` w/ richtext facets, `listMentions` |
-| `src/ai.ts` | `embed`/`embedMany`, `pickBestLyric` (+ `parseChoice`) |
-| `src/match.ts` | `matchLyric` (embed -> query -> pick) + `formatSnippet` |
+| `src/ai.ts` | `embed`/`embedMany`, `rerank`, `pickBestLyric` (+ `parseChoice`) |
+| `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick) + `formatSnippet` |
 | `src/replies.ts` | `handleMentions`, safety filter (`isSafeToAnswer`), `cleanPostText` |
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
