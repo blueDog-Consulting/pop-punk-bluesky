@@ -111,23 +111,30 @@ Create a dedicated account for the bot, then generate an **App Password**
 (Settings -> Privacy and Security -> App Passwords). Use the app password, never
 the account password.
 
-### 2. Add a Cloudflare profile
+### 2. Fill in `.dev.vars`
 
 ```bash
-cp .cloudflare/example.env .cloudflare/default.env   # then fill it in
+cp .dev.vars.example .dev.vars   # then fill it in
 ```
 
+One file holds both the Worker secrets and the Cloudflare deploy credentials.
 Create the API token at <https://dash.cloudflare.com/profile/api-tokens> with
 **Edit** on Workers Scripts, Workers KV, D1 and Vectorize, plus **Read** on
-Workers AI. `.cloudflare/` is git-ignored apart from the example. Values may be
-1Password references (`op://vault/item/field`), resolved with `op read` at runtime.
+Workers AI. Values may be 1Password references (`op://vault/item/field`), resolved
+with `op read` at runtime so no token sits on disk.
+
+Every `.dev.vars*` file is git-ignored except the example.
 
 Multiple accounts get one file each, selected with `-p`:
 
 ```bash
-cp .cloudflare/example.env .cloudflare/personal.env
+cp .dev.vars.example .dev.vars.personal
 ./scripts/cf.sh -p personal whoami
 ```
+
+Note that `wrangler dev` injects everything in `.dev.vars` into the Worker's `env`,
+so the `CLOUDFLARE_*` values are visible to local dev code. They are not present in
+production — deployed secrets come only from `wrangler secret put`.
 
 ### 3. Provision, configure, deploy
 

@@ -115,7 +115,8 @@ npm run deploy    # ./scripts/cf.sh deploy
 user has multiple Cloudflare accounts, so a bare `wrangler deploy` can hit the wrong
 one via a cached OAuth session. Go through `./scripts/cf.sh`, which requires an
 explicit API token + account id and confirms the target first. Real tokens live in
-`.cloudflare/*.env` (git-ignored) — never read, echo, or commit them.
+`.dev.vars` (git-ignored, one file per account as `.dev.vars.<profile>`) — never
+read, echo, or commit them.
 
 Always run `npm test` and `npm run typecheck` before committing; both must pass.
 
