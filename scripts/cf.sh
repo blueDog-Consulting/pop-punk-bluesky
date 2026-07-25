@@ -187,7 +187,9 @@ patch_config() {
   node -e '
     const fs=require("fs"), [f,key,val]=process.argv.slice(1);
     let s=fs.readFileSync(f,"utf8");
-    const re=new RegExp(`("${key}"\\\\s*:\\\\s*)"[^"]*"`);
+    // String.raw so \s reaches RegExp intact — a normal template literal here
+    // needs doubled backslashes and silently compiles to a never-matching pattern.
+    const re=new RegExp(String.raw`("${key}"\s*:\s*)"[^"]*"`);
     if(!re.test(s)){ console.error(`no "${key}" field in ${f}`); process.exit(1); }
     const cur=s.match(re)[0];
     if(cur.includes(`"${val}"`)){ console.log(`  ${key} already ${val}`); process.exit(0); }
