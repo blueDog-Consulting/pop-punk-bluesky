@@ -251,10 +251,21 @@ cmd_secrets() {
   ok "secrets updated"
 }
 
+# node_modules/.package-lock.json is npm's record of what is actually installed.
+# Missing, or older than the lockfile, means the tree predates a dependency change
+# — so typecheck would fail on an absent @types package rather than on the code.
+ensure_deps() {
+  if [[ ! -f node_modules/.package-lock.json ]] ||
+     [[ package-lock.json -nt node_modules/.package-lock.json ]]; then
+    info "dependencies out of date"; npm install --silent
+  fi
+}
+
 cmd_deploy() {
   grep -q "REPLACE_WITH" "$WRANGLER_CONFIG" &&
     die "$WRANGLER_CONFIG still has REPLACE_WITH_* placeholders — run: $0 provision"
 
+  ensure_deps
   info "typecheck"; npm run --silent typecheck
   info "tests";     npm test --silent
   banner
