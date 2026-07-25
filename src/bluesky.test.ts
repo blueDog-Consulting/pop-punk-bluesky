@@ -29,3 +29,44 @@ describe("missingSecrets", () => {
     expect([...REQUIRED_SECRETS]).toEqual(["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"]);
   });
 });
+
+import { parseBskyUrl } from "./bluesky";
+
+describe("parseBskyUrl", () => {
+  it("parses a bsky.app URL with a handle", () => {
+    expect(parseBskyUrl("https://bsky.app/profile/jerdog.dev/post/3k2aXyZ")).toEqual({
+      actor: "jerdog.dev",
+      rkey: "3k2aXyZ",
+    });
+  });
+
+  it("parses a bsky.app URL with a DID", () => {
+    expect(parseBskyUrl("https://bsky.app/profile/did:plc:abc123/post/3k2aXyZ")).toEqual({
+      actor: "did:plc:abc123",
+      rkey: "3k2aXyZ",
+    });
+  });
+
+  it("parses an at:// URI", () => {
+    expect(parseBskyUrl("at://did:plc:abc123/app.bsky.feed.post/3k2aXyZ")).toEqual({
+      actor: "did:plc:abc123",
+      rkey: "3k2aXyZ",
+    });
+  });
+
+  it("tolerates surrounding whitespace, query strings and fragments", () => {
+    expect(parseBskyUrl("  https://bsky.app/profile/a.bsky.social/post/3k2a?x=1#y  ")).toEqual({
+      actor: "a.bsky.social",
+      rkey: "3k2a",
+    });
+  });
+
+  it("rejects non-post references and junk", () => {
+    expect(parseBskyUrl("")).toBeNull();
+    expect(parseBskyUrl("not a url")).toBeNull();
+    expect(parseBskyUrl("https://bsky.app/profile/a.bsky.social")).toBeNull();
+    expect(parseBskyUrl("https://example.com/profile/a/post/3k2a")).toBeNull();
+    // A like record is not a post.
+    expect(parseBskyUrl("at://did:plc:abc/app.bsky.feed.like/3k2a")).toBeNull();
+  });
+});

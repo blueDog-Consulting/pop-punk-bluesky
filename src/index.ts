@@ -1,11 +1,14 @@
 import { isDryRun, nowSeconds, type Env } from "./env";
-import { handleMentions } from "./replies";
+import { handleMentions, replyToPost } from "./replies";
 import { publishOriginal } from "./originalPost";
 import { buildCorpus, embedPending } from "./lyrics/corpus";
 import { countLyricLines } from "./state";
+import { resolvePostTarget } from "./bluesky";
+import { loadSettings } from "./settings";
 import {
   bandLeaderboard,
   countPosts,
+  getDownvotedLineIds,
   getSummary,
   isFiltered,
   isVote,
@@ -173,6 +176,33 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
       offset: intParam(url, "offset") ?? 0,
     });
     return json({ posts });
+  }
+
+  // Reply to a specific post on demand, instead of waiting for a mention.
+  // Goes through the same path as the poller, and honours DRY_RUN.
+  if (action === "reply-to") {
+    if (request.method !== "POST") return json({ error: "POST required" }, 405);
+    const body = (await request.json().catch(() => null)) as { url?: unknown } | null;
+    const target = typeof body?.url === "string" ? body.url.trim() : "";
+    if (!target) return json({ error: "expected { url: string }" }, 400);
+
+    try {
+      const [post, settings, exclude] = await Promise.all([
+        resolvePostTarget(env, target),
+        loadSettings(env),
+        getDownvotedLineIds(env),
+      ]);
+      const botHandle = env.BLUESKY_HANDLE.replace(/^@/, "");
+      const outcome = await replyToPost(env, post, settings, exclude, botHandle);
+      return json({
+        ok: true,
+        dryRun: isDryRun(env),
+        target: { uri: post.uri, author: post.authorHandle, text: post.text },
+        ...outcome,
+      });
+    } catch (err) {
+      return json({ ok: false, error: String(err instanceof Error ? err.message : err) }, 400);
+    }
   }
 
   if (action === "summary") return json(await getSummary(env, nowSeconds()));

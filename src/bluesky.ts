@@ -140,6 +140,69 @@ export const post = (env: Env, text: string) => publish(env, text);
 export const reply = (env: Env, text: string, replyRef: ReplyRef) =>
   publish(env, text, replyRef);
 
+/**
+ * Parse a Bluesky post reference into its actor + record key.
+ *
+ * Accepts what you can actually copy out of a browser or a client:
+ *   https://bsky.app/profile/<handle-or-did>/post/<rkey>
+ *   at://<did>/app.bsky.feed.post/<rkey>
+ * Returns null for anything else, including likes and other collections.
+ */
+export function parseBskyUrl(input: string): { actor: string; rkey: string } | null {
+  const s = input.trim();
+  if (!s) return null;
+
+  const at = s.match(/^at:\/\/([^/]+)\/app\.bsky\.feed\.post\/([^/?#]+)/);
+  if (at) return { actor: at[1], rkey: at[2] };
+
+  const web = s.match(/^https?:\/\/(?:[a-z0-9.-]*\.)?bsky\.app\/profile\/([^/]+)\/post\/([^/?#]+)/i);
+  if (web) return { actor: web[1], rkey: web[2] };
+
+  return null;
+}
+
+/**
+ * Resolve a post reference into the same shape the notification poller produces,
+ * so a manually-supplied post flows through exactly the same reply path.
+ *
+ * `root` matters: replying to something that is itself a reply must thread under
+ * the original root, not under the post we were handed.
+ */
+export async function resolvePostTarget(env: Env, input: string): Promise<MentionNotification> {
+  const parsed = parseBskyUrl(input);
+  if (!parsed) {
+    throw new Error(
+      "could not parse that as a Bluesky post — expected https://bsky.app/profile/<handle>/post/<id>",
+    );
+  }
+
+  const agent = await getAgent(env);
+  let did = parsed.actor;
+  if (!did.startsWith("did:")) {
+    const res = await agent.resolveHandle({ handle: did });
+    did = res.data.did;
+  }
+
+  const uri = `at://${did}/app.bsky.feed.post/${parsed.rkey}`;
+  const { data } = await agent.getPosts({ uris: [uri] });
+  const post = data.posts[0];
+  if (!post) throw new Error(`no such post: ${uri}`);
+
+  const record = post.record as { text?: string; reply?: { root?: StrongRef } };
+  const self: StrongRef = { uri: post.uri, cid: post.cid };
+
+  return {
+    uri: post.uri,
+    cid: post.cid,
+    reason: "manual",
+    authorHandle: post.author.handle,
+    authorDid: post.author.did,
+    text: record.text ?? "",
+    root: record.reply?.root ?? self,
+    parent: self,
+  };
+}
+
 export interface MentionNotification {
   uri: string;
   cid: string;

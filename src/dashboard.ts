@@ -268,6 +268,12 @@ export function renderDashboard(d: DashboardData): string {
   .mod { color:var(--accent); font-weight:600; }
   .up { color:var(--up); }
   .down { color:var(--down); }
+  .reply-form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .reply-form input[type=url] { flex:1; min-width:280px; }
+  #reply-out { margin-top:14px; font-size:13px; display:none; }
+  #reply-out.show { display:block; }
+  #reply-out .box { background:var(--bg); border:1px solid var(--line);
+    border-radius:8px; padding:12px; margin-top:8px; white-space:pre-wrap; }
   .pager { display:flex; gap:10px; align-items:center; margin-top:14px; flex-wrap:wrap; }
   .pg { font-size:12px; padding:6px 11px; border-radius:7px; border:1px solid var(--line);
     background:var(--chip); color:var(--fg); text-decoration:none; }
@@ -353,6 +359,24 @@ export function renderDashboard(d: DashboardData): string {
   }
 
   <section class="panel">
+    <h2>Reply to a post</h2>
+    <form class="reply-form" id="reply-to">
+      <input type="url" name="url" required
+             placeholder="https://bsky.app/profile/someone.bsky.social/post/3k2a…">
+      <button class="primary" type="submit">Compose reply</button>
+    </form>
+    <p class="sub" style="margin:10px 0 0">
+      Runs the same pipeline a mention would: match → rerank → pick → reply.
+      ${
+        d.dryRun
+          ? "<strong>DRY RUN is on</strong> — this composes and records the reply without publishing it."
+          : "<strong>LIVE</strong> — this will publish a real reply to that post."
+      }
+    </p>
+    <div id="reply-out"></div>
+  </section>
+
+  <section class="panel">
     <h2>Posts &amp; replies</h2>
     <form class="filters" method="get" action="/dashboard">
       <input type="search" name="q" placeholder="Search text, band, song, handle…"
@@ -418,6 +442,51 @@ document.querySelectorAll('.vote button').forEach((btn) => {
       toast(want === 0 ? 'Vote cleared' : want === 1 ? '👍 Saved' : '👎 Saved — line won\\'t be reused');
     } catch (e) { toast('Failed: ' + e.message); }
   });
+});
+
+document.getElementById('reply-to').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const btn = form.querySelector('button');
+  const out = document.getElementById('reply-out');
+  const url = form.url.value.trim();
+  btn.disabled = true; btn.textContent = 'Working…';
+  out.className = 'show';
+  out.innerHTML = '<span class="sub">Resolving post and matching a lyric…</span>';
+  try {
+    const res = await fetch('/api/reply-to', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
+
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+      { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    if (!j.replied) {
+      const why = { empty: 'the post had no usable text',
+                    unsafe: 'the post tripped the safety filter',
+                    'no-match': 'no lyric line matched (is the corpus embedded?)' }[j.reason] || j.reason;
+      out.innerHTML = '<strong>No reply sent</strong> — ' + esc(why) +
+        '<div class="box sub">@' + esc(j.target.author) + ': ' + esc(j.target.text) + '</div>';
+    } else {
+      out.innerHTML = '<strong>' + (j.dryRun ? 'Composed (dry run — not published)' : 'Replied') +
+        '</strong> · ' + esc(j.band) + ', “' + esc(j.song) + '”' +
+        '<div class="box">' + esc(j.snippet) + '</div>' +
+        '<div class="sub" style="margin-top:8px">in reply to @' + esc(j.target.author) +
+        ': ' + esc(j.target.text) + '</div>' +
+        (j.uri ? '<div style="margin-top:8px"><a href="https://bsky.app/profile/' +
+          esc(j.uri.split('/')[2]) + '/post/' + esc(j.uri.split('/').pop()) +
+          '" target="_blank" rel="noopener">open reply ↗</a></div>' : '');
+      toast(j.dryRun ? 'Composed (dry run)' : 'Reply published');
+    }
+  } catch (e) {
+    out.innerHTML = '<strong style="color:var(--down)">Failed</strong> — ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Compose reply';
+  }
 });
 
 document.getElementById('settings').addEventListener('submit', async (ev) => {

@@ -93,7 +93,7 @@ pathology, slightly cheaper).
 | `src/analytics.ts` | `recordPost`/`startRun`/`finishRun`, `setVote`, dashboard queries, `bskyUrl` |
 | `src/dashboard.ts` | `renderDashboard` — server-rendered HTML, inline CSS/JS |
 | `src/settings.ts` | `loadSettings`/`saveSettings` — KV overrides over env defaults |
-| `src/replies.ts` | `handleMentions`, safety filter (`isSafeToAnswer`), `cleanPostText` |
+| `src/replies.ts` | `handleMentions`, `replyToPost` (shared by poller + manual route), safety filter |
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
 | `src/lyrics/corpus.ts` | `buildCorpus`, `embedPending`, `lineId` |
@@ -142,6 +142,10 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   silently disable the copyright cap for any caller that forgot it.
 - **Analytics must never break the work.** `startRun`/`finishRun`/`getDownvotedLineIds` all swallow errors by
   design. A dashboard or D1 problem should cost visibility, never a reply.
+- **One reply path.** `replyToPost()` is the single compose-and-record chain; the notification poller and the
+  manual `/api/reply-to` route both go through it, and `resolvePostTarget()` turns a pasted URL into the same
+  `MentionNotification` shape the poller produces. Don't fork a second path for manual replies — the safety
+  filter, snippet cap, DRY_RUN gate and analytics recording all live on this one.
 - **A 👎 is functional, not decorative.** Line eligibility is enforced at the source: `getRandomLyricLines`
   excludes downvoted lines **in SQL**, so any future line consumer inherits the filter. `matchLyric` also
   filters its Vectorize results — that one is unavoidable, since Vectorize can't express the predicate.

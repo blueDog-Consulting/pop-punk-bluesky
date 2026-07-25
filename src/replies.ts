@@ -71,7 +71,7 @@ export async function handleMentions(env: Env): Promise<PollStats> {
   for (const [i, m] of mentions.entries()) {
     scanned++;
     if (alreadyHandled[i]) continue;
-    if (await answerOne(env, m, settings, exclude, botHandle)) answered++;
+    if ((await replyToPost(env, m, settings, exclude, botHandle)).replied) answered++;
     // Nothing later in the loop depends on the mark landing; it is awaited before
     // the cursor advances, which is what keeps the run idempotent.
     marks.push(markHandled(env, m.uri));
@@ -82,19 +82,35 @@ export async function handleMentions(env: Env): Promise<PollStats> {
   return { scanned, answered, skipped: scanned - answered };
 }
 
-async function answerOne(
+export interface ReplyOutcome {
+  replied: boolean;
+  /** Why not, when `replied` is false — surfaced by the manual route. */
+  reason?: "empty" | "unsafe" | "no-match";
+  snippet?: string;
+  band?: string;
+  song?: string;
+  uri?: string;
+}
+
+/**
+ * Compose and send one reply. Shared by the notification poller and the manual
+ * "reply to this post" route, so both take the identical path: safety filter ->
+ * match -> snippet -> reply -> record.
+ */
+export async function replyToPost(
   env: Env,
   m: MentionNotification,
   settings: Settings,
   exclude: Set<string>,
   botHandle: string,
-): Promise<boolean> {
+): Promise<ReplyOutcome> {
   const text = cleanPostText(m.text, botHandle);
 
-  if (!text || !isSafeToAnswer(text)) return false;
+  if (!text) return { replied: false, reason: "empty" };
+  if (!isSafeToAnswer(text)) return { replied: false, reason: "unsafe" };
 
   const match = await matchLyric(env, text, settings, exclude);
-  if (!match) return false;
+  if (!match) return { replied: false, reason: "no-match" };
 
   const snippet = formatSnippet(match, settings.snippetMaxChars);
   const ref = await reply(env, snippet, { root: m.root, parent: m.parent });
@@ -115,5 +131,12 @@ async function answerOne(
     replyToHandle: m.authorHandle,
     replyToText: m.text,
   });
-  return true;
+
+  return {
+    replied: true,
+    snippet,
+    band: match.band,
+    song: match.song,
+    uri: ref?.uri,
+  };
 }

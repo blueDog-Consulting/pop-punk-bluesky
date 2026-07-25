@@ -65,6 +65,27 @@ It gives you:
   and a direct **open ↗** link to the live post on bsky.app. Paginated 25/page, with filters preserved across
   pages.
 
+### Reply to a specific post on demand
+
+The dashboard has a **Reply to a post** panel: paste a `bsky.app` post URL (or an
+`at://` URI) and it runs the same pipeline a mention would — match, rerank, pick,
+reply — without waiting for someone to @mention the bot. Useful for testing the
+reply path, and for answering a post the bot was never tagged in.
+
+It honours `DRY_RUN`: with dry run on it composes, records and shows you the reply
+without publishing. The panel says which mode it is in before you click.
+
+Same thing over the API:
+
+```bash
+curl -s -X POST "$URL/api/reply-to?key=$KEY" \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://bsky.app/profile/someone.bsky.social/post/3k2a…"}'
+```
+
+Replying to a post that is itself a reply threads under the original root, not
+under the post you pasted.
+
 ### 👍 / 👎 feedback actually changes behaviour
 
 Votes aren't just recorded. **A 👎 removes that lyric line from future matching** — it's filtered out of
@@ -178,6 +199,7 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 | `GET\|POST /api/settings` | Read or update tuning values |
 | `GET /api/posts[?q=&limit=&offset=]` | Post list as JSON |
 | `GET /api/summary` | Summary metrics as JSON |
+| `POST /api/reply-to` | `{ url }` — reply to a specific post now |
 
 ## Scripts
 

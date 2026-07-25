@@ -180,6 +180,20 @@ describe("renderDashboard", () => {
   });
 });
 
+describe("reply-to panel", () => {
+  it("renders the form and posts to /api/reply-to", () => {
+    const html = render();
+    expect(html).toContain('id="reply-to"');
+    expect(html).toContain("Reply to a post");
+    expect(html).toContain("/api/reply-to");
+  });
+
+  it("warns that a live reply is real, and that a dry run is not", () => {
+    expect(render({ dryRun: false })).toContain("will publish a real reply");
+    expect(render({ dryRun: true })).toContain("without publishing it");
+  });
+});
+
 describe("pageHref", () => {
   it("omits page=1 and empty filters", () => {
     expect(pageHref({}, 1)).toBe("/dashboard");
