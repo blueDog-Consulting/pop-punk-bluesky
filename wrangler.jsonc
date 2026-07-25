@@ -4,7 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-01-15",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true
+    }
+  },
 
   // Scheduled flows. Routed by event.cron in src/index.ts.
   "triggers": {
@@ -44,14 +52,18 @@
     {
       "binding": "DB",
       "database_name": "pop_punk_bluesky",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+      "database_id": "fe25ccaf-c09d-44a7-8fc2-1d7422322864"
     }
   ],
 
   "kv_namespaces": [
     {
       "binding": "STATE",
-      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+      "id": "c035ea90f428457e8f4849332ffc6d6b"
+    },
+    {
+      "binding": "POP_PUNK_POSTS",
+      "id": "1b2d9eafcd1f4ce7a6b041e8fb13edf9"
     }
   ]
 
