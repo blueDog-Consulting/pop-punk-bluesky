@@ -1,24 +1,31 @@
-import type { Env } from "./env";
-import { isDryRun } from "./env";
 import {
   bskyUrl,
+  isFiltered,
+  type PostFilter,
   type PostRow,
   type RunRow,
   type Summary,
 } from "./analytics";
-import type { Settings } from "./settings";
+import { SETTING_KEYS, SPEC, type SettingKey, type Settings } from "./settings";
 
 // Server-rendered dashboard. Inline CSS/JS keeps it a single Worker response with
 // no build step and no external requests.
 
-/** Escape text for safe interpolation into HTML. */
+const ESC: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+/**
+ * Escape text for safe interpolation into HTML. Single pass — this runs hundreds
+ * of times per render, so five chained replaces meant five scans and five
+ * allocations per value.
+ */
 export function esc(s: unknown): string {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
 }
 
 export function timeAgo(unixSeconds: number | null | undefined, now: number): string {
@@ -32,19 +39,6 @@ export function timeAgo(unixSeconds: number | null | undefined, now: number): st
 
 const fmtScore = (n: number | null) => (n == null ? "—" : n.toFixed(3));
 
-export interface DashboardData {
-  summary: Summary;
-  posts: PostRow[];
-  runs: RunRow[];
-  settings: Settings;
-  overridden: string[];
-  bands: Array<{ band: string; posts: number; up: number; down: number }>;
-  filter: { kind?: string; vote?: string; search?: string };
-  page: Page;
-  now: number;
-  env: Env;
-}
-
 export interface Page {
   /** 1-based current page. */
   current: number;
@@ -53,12 +47,64 @@ export interface Page {
   total: number;
 }
 
+export interface DashboardData {
+  summary: Summary;
+  posts: PostRow[];
+  runs: RunRow[];
+  settings: Settings;
+  overridden: SettingKey[];
+  bands: Array<{ band: string; posts: number; up: number; down: number }>;
+  /** The same validated filter used for the queries — no second string-typed copy. */
+  filter: PostFilter;
+  page: Page;
+  now: number;
+  /** Only what the view renders, so the template can't reach for bindings. */
+  dryRun: boolean;
+  textModel: string;
+}
+
+// ---- small building blocks ---------------------------------------------------
+
+/** Empty-state row whose colspan is derived from the header list, not hand-kept. */
+const emptyRow = (cols: number, msg: string) =>
+  `<tr><td colspan="${cols}" class="empty">${msg}</td></tr>`;
+
+const headRow = (cols: readonly string[]) =>
+  `<thead><tr>${cols.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>`;
+
+/** A <select> built from data, so option values aren't spelled twice. */
+function select(name: string, current: string, opts: Array<[string, string]>): string {
+  const options = opts
+    .map(
+      ([value, label]) =>
+        `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(label)}</option>`,
+    )
+    .join("");
+  return `<select name="${esc(name)}">${options}</select>`;
+}
+
+function card(value: string, label: string): string {
+  return `<div class="card"><div class="n">${value}</div><div class="l">${esc(label)}</div></div>`;
+}
+
+/** Tuning input, with label/hint/bounds all taken from the settings SPEC. */
+function field(key: SettingKey, value: number, modified: boolean): string {
+  const { label, hint, min, max } = SPEC[key];
+  const mod = modified ? ' <span class="mod">(modified)</span>' : "";
+  return `<div class="field">
+    <label for="${key}">${esc(label)}${mod}</label>
+    <input id="${key}" name="${key}" type="number" min="${min}" max="${max}" value="${value}">
+    <div class="hint">${min}–${max} · ${esc(hint)}</div>
+  </div>`;
+}
+
 /** Build a /dashboard query string preserving filters while changing the page. */
-export function pageHref(filter: DashboardData["filter"], page: number): string {
+export function pageHref(filter: PostFilter, page: number): string {
   const q = new URLSearchParams();
   if (filter.search) q.set("q", filter.search);
   if (filter.kind) q.set("kind", filter.kind);
-  if (filter.vote) q.set("vote", filter.vote);
+  // Explicit undefined check: vote 0 ("unrated") is a real filter.
+  if (filter.vote !== undefined) q.set("vote", String(filter.vote));
   if (page > 1) q.set("page", String(page));
   const s = q.toString();
   return s ? `/dashboard?${s}` : "/dashboard";
@@ -66,8 +112,8 @@ export function pageHref(filter: DashboardData["filter"], page: number): string 
 
 function pager(d: DashboardData): string {
   const { current, size, total } = d.page;
-  const pages = Math.max(1, Math.ceil(total / size));
   if (total === 0) return "";
+  const pages = Math.max(1, Math.ceil(total / size));
 
   const from = (current - 1) * size + 1;
   const to = Math.min(current * size, total);
@@ -87,10 +133,73 @@ function pager(d: DashboardData): string {
   </div>`;
 }
 
+const RUN_COLS = ["When", "Kind", "Trigger", "Status", "Duration", "Stats"] as const;
+const BAND_COLS = ["Band", "Posts", "👍", "👎"] as const;
+const POST_COLS = [
+  "When", "Kind", "Posted", "In reply to", "Source", "Scores", "Rate", "Link",
+] as const;
+
+function runRow(r: RunRow, now: number): string {
+  const status =
+    r.ok == null
+      ? '<span class="pill">running</span>'
+      : r.ok
+        ? '<span class="pill ok">ok</span>'
+        : '<span class="pill fail">failed</span>';
+  // Duration derived from the two timestamps rather than stored a third time.
+  const duration = r.finished_at == null ? "—" : `${r.finished_at - r.started_at}s`;
+  return `<tr>
+    <td class="sub">${esc(timeAgo(r.started_at, now))}</td>
+    <td><span class="pill">${esc(r.kind)}</span></td>
+    <td class="sub">${esc(r.trigger)}</td>
+    <td>${status}</td>
+    <td class="mono">${duration}</td>
+    <td class="mono sub">${esc(r.error ?? r.stats ?? "—")}</td>
+  </tr>`;
+}
+
+function postRow(p: PostRow, now: number): string {
+  const url = bskyUrl(p.uri);
+  const replyUrl = bskyUrl(p.reply_to_uri);
+  return `<tr>
+    <td class="sub" title="${esc(new Date(p.created_at * 1000).toISOString())}">
+      ${esc(timeAgo(p.created_at, now))}${p.dry_run ? '<br><span class="pill">dry</span>' : ""}
+    </td>
+    <td><span class="pill ${p.kind}">${esc(p.kind)}</span></td>
+    <td style="max-width:320px"><div class="quote">${esc(p.text)}</div>
+      ${p.pick_reason ? `<div class="sub" style="margin-top:5px">“${esc(p.pick_reason)}”</div>` : ""}
+    </td>
+    <td style="max-width:240px">${
+      p.reply_to_handle
+        ? `<div class="sub">@${esc(p.reply_to_handle)}</div>
+           <div class="quote sub">${esc((p.reply_to_text ?? "").slice(0, 160))}</div>
+           ${replyUrl ? `<a class="sub" href="${esc(replyUrl)}" target="_blank" rel="noopener">view thread ↗</a>` : ""}`
+        : '<span class="sub">—</span>'
+    }</td>
+    <td class="sub">${p.band_name ? esc(p.band_name) : "—"}${
+      p.song_title ? `<br><em>${esc(p.song_title)}</em>` : ""
+    }</td>
+    <td class="mono sub">vec ${fmtScore(p.vector_score)}<br>rr&nbsp;&nbsp;${fmtScore(p.rerank_score)}</td>
+    <td>
+      <div class="vote" data-id="${p.id}">
+        <button data-vote="1" class="${p.vote === 1 ? "on-up" : ""}" title="Upvote">👍</button>
+        <button data-vote="-1" class="${p.vote === -1 ? "on-down" : ""}" title="Downvote — stops this line being reused">👎</button>
+      </div>
+    </td>
+    <td>${
+      url ? `<a href="${esc(url)}" target="_blank" rel="noopener">open ↗</a>` : '<span class="sub">—</span>'
+    }</td>
+  </tr>`;
+}
+
+// ---- page --------------------------------------------------------------------
+
 export function renderDashboard(d: DashboardData): string {
   const s = d.summary;
   const rated = s.upvotes + s.downvotes;
   const approval = rated > 0 ? Math.round((s.upvotes / rated) * 100) : null;
+  const filtered = isFiltered(d.filter);
+  const voteParam = d.filter.vote === undefined ? "" : String(d.filter.vote);
 
   return `<!doctype html>
 <html lang="en"><head>
@@ -158,6 +267,8 @@ export function renderDashboard(d: DashboardData): string {
   .field input { width:100%; }
   .field .hint { font-size:11px; color:var(--muted); margin-top:4px; }
   .mod { color:var(--accent); font-weight:600; }
+  .up { color:var(--up); }
+  .down { color:var(--down); }
   .pager { display:flex; gap:10px; align-items:center; margin-top:14px; flex-wrap:wrap; }
   .pg { font-size:12px; padding:6px 11px; border-radius:7px; border:1px solid var(--line);
     background:var(--chip); color:var(--fg); text-decoration:none; }
@@ -172,11 +283,11 @@ export function renderDashboard(d: DashboardData): string {
 </head><body>
 <header>
   <h1>🎸 pop-punk-bluesky</h1>
-  <span class="badge ${isDryRun(d.env) ? "dry" : "live"}">${isDryRun(d.env) ? "DRY RUN" : "LIVE"}</span>
+  <span class="badge ${d.dryRun ? "dry" : "live"}">${d.dryRun ? "DRY RUN" : "LIVE"}</span>
   <span class="badge">${s.corpusLines.toLocaleString()} lyric lines</span>
   <span class="badge">last post ${esc(timeAgo(s.lastPostAt, d.now))}</span>
   <span style="flex:1"></span>
-  <span class="sub mono">${esc(d.env.AI_TEXT_MODEL)}</span>
+  <span class="sub mono">${esc(d.textModel)}</span>
 </header>
 <main>
 
@@ -186,25 +297,18 @@ export function renderDashboard(d: DashboardData): string {
       ${card(s.totalPosts.toLocaleString(), "total posts")}
       ${card(s.replies.toLocaleString(), "replies")}
       ${card(s.originals.toLocaleString(), "originals")}
-      ${card(`<span style="color:var(--up)">${s.upvotes}</span> / <span style="color:var(--down)">${s.downvotes}</span>`, "👍 / 👎")}
+      ${card(`<span class="up">${s.upvotes}</span> / <span class="down">${s.downvotes}</span>`, "👍 / 👎")}
       ${card(approval === null ? "—" : approval + "%", "approval")}
       ${card(fmtScore(s.avgRerank), "avg rerank")}
       ${card(s.runs24h.toLocaleString(), "runs 24h")}
-      ${card(
-        s.failures24h > 0
-          ? `<span style="color:var(--down)">${s.failures24h}</span>`
-          : "0",
-        "failures 24h",
-      )}
+      ${card(s.failures24h > 0 ? `<span class="down">${s.failures24h}</span>` : "0", "failures 24h")}
     </div>
   </section>
 
   <section class="panel">
     <h2>Tuning</h2>
     <form class="settings-grid" id="settings">
-      ${field("matchTopK", "Vectorize recall (topK)", d.settings.matchTopK, d.overridden, "1–100 · candidates fetched")}
-      ${field("rerankTopN", "Rerank shortlist (topN)", d.settings.rerankTopN, d.overridden, "1–20 · lines the LLM picks from")}
-      ${field("snippetMaxChars", "Snippet max chars", d.settings.snippetMaxChars, d.overridden, "40–280 · keep short for copyright")}
+      ${SETTING_KEYS.map((k) => field(k, d.settings[k], d.overridden.includes(k))).join("")}
       <div><button class="primary" type="submit">Save tuning</button></div>
     </form>
     <p class="sub" style="margin:12px 0 0">
@@ -219,29 +323,12 @@ export function renderDashboard(d: DashboardData): string {
     <h2>Recent runs</h2>
     <div class="scroll">
       <table>
-        <thead><tr><th>When</th><th>Kind</th><th>Trigger</th><th>Status</th><th>Duration</th><th>Stats</th></tr></thead>
+        ${headRow(RUN_COLS)}
         <tbody>
         ${
           d.runs.length === 0
-            ? `<tr><td colspan="6" class="empty">No runs recorded yet.</td></tr>`
-            : d.runs
-                .map(
-                  (r) => `<tr>
-            <td class="sub">${esc(timeAgo(r.started_at, d.now))}</td>
-            <td><span class="pill">${esc(r.kind)}</span></td>
-            <td class="sub">${esc(r.trigger)}</td>
-            <td>${
-              r.ok == null
-                ? '<span class="pill">running</span>'
-                : r.ok
-                  ? '<span class="pill ok">ok</span>'
-                  : '<span class="pill fail">failed</span>'
-            }</td>
-            <td class="mono">${r.duration_ms == null ? "—" : (r.duration_ms / 1000).toFixed(1) + "s"}</td>
-            <td class="mono sub">${esc(r.error ?? r.stats ?? "—")}</td>
-          </tr>`,
-                )
-                .join("")
+            ? emptyRow(RUN_COLS.length, "No runs recorded yet.")
+            : d.runs.map((r) => runRow(r, d.now)).join("")
         }
         </tbody>
       </table>
@@ -253,13 +340,12 @@ export function renderDashboard(d: DashboardData): string {
       ? `<section class="panel">
     <h2>Bands by reception</h2>
     <div class="scroll"><table>
-      <thead><tr><th>Band</th><th>Posts</th><th>👍</th><th>👎</th></tr></thead>
+      ${headRow(BAND_COLS)}
       <tbody>${d.bands
         .map(
           (b) =>
             `<tr><td>${esc(b.band)}</td><td class="mono">${b.posts}</td>
-             <td class="mono" style="color:var(--up)">${b.up}</td>
-             <td class="mono" style="color:var(--down)">${b.down}</td></tr>`,
+             <td class="mono up">${b.up}</td><td class="mono down">${b.down}</td></tr>`,
         )
         .join("")}</tbody>
     </table></div>
@@ -272,33 +358,31 @@ export function renderDashboard(d: DashboardData): string {
     <form class="filters" method="get" action="/dashboard">
       <input type="search" name="q" placeholder="Search text, band, song, handle…"
              value="${esc(d.filter.search ?? "")}">
-      <select name="kind">
-        <option value="">All kinds</option>
-        <option value="reply" ${d.filter.kind === "reply" ? "selected" : ""}>Replies</option>
-        <option value="original" ${d.filter.kind === "original" ? "selected" : ""}>Originals</option>
-      </select>
-      <select name="vote">
-        <option value="">All votes</option>
-        <option value="1"  ${d.filter.vote === "1" ? "selected" : ""}>👍 Upvoted</option>
-        <option value="-1" ${d.filter.vote === "-1" ? "selected" : ""}>👎 Downvoted</option>
-        <option value="0"  ${d.filter.vote === "0" ? "selected" : ""}>Unrated</option>
-      </select>
+      ${select("kind", d.filter.kind ?? "", [
+        ["", "All kinds"],
+        ["reply", "Replies"],
+        ["original", "Originals"],
+      ])}
+      ${select("vote", voteParam, [
+        ["", "All votes"],
+        ["1", "👍 Upvoted"],
+        ["-1", "👎 Downvoted"],
+        ["0", "Unrated"],
+      ])}
       <button class="primary" type="submit">Filter</button>
     </form>
     <div class="scroll" style="margin-top:14px">
       <table>
-        <thead><tr>
-          <th>When</th><th>Kind</th><th>Posted</th><th>In reply to</th>
-          <th>Source</th><th>Scores</th><th>Rate</th><th>Link</th>
-        </tr></thead>
+        ${headRow(POST_COLS)}
         <tbody>
         ${
           d.posts.length === 0
-            ? `<tr><td colspan="8" class="empty">${
-                d.page.total === 0 && !d.filter.search && !d.filter.kind && !d.filter.vote
-                  ? "No posts yet. Run <code>/run/poll</code> or <code>/run/post</code> to generate some."
-                  : "No posts match this filter."
-              }</td></tr>`
+            ? emptyRow(
+                POST_COLS.length,
+                filtered
+                  ? "No posts match this filter."
+                  : "No posts yet. Run <code>/run/poll</code> or <code>/run/post</code> to generate some.",
+              )
             : d.posts.map((p) => postRow(p, d.now)).join("")
         }
         </tbody>
@@ -353,59 +437,4 @@ document.getElementById('settings').addEventListener('submit', async (ev) => {
 });
 </script>
 </body></html>`;
-}
-
-function card(value: string, label: string): string {
-  return `<div class="card"><div class="n">${value}</div><div class="l">${esc(label)}</div></div>`;
-}
-
-function field(
-  name: string,
-  label: string,
-  value: number,
-  overridden: string[],
-  hint: string,
-): string {
-  const mod = overridden.includes(name) ? ' <span class="mod">(modified)</span>' : "";
-  return `<div class="field">
-    <label for="${name}">${esc(label)}${mod}</label>
-    <input id="${name}" name="${name}" type="number" value="${value}">
-    <div class="hint">${esc(hint)}</div>
-  </div>`;
-}
-
-function postRow(p: PostRow, now: number): string {
-  const url = bskyUrl(p.uri);
-  const replyUrl = bskyUrl(p.reply_to_uri);
-  return `<tr>
-    <td class="sub" title="${esc(new Date(p.created_at * 1000).toISOString())}">
-      ${esc(timeAgo(p.created_at, now))}${p.dry_run ? '<br><span class="pill">dry</span>' : ""}
-    </td>
-    <td><span class="pill ${p.kind}">${esc(p.kind)}</span></td>
-    <td style="max-width:320px"><div class="quote">${esc(p.text)}</div>
-      ${p.pick_reason ? `<div class="sub" style="margin-top:5px">“${esc(p.pick_reason)}”</div>` : ""}
-    </td>
-    <td style="max-width:240px">${
-      p.reply_to_handle
-        ? `<div class="sub">@${esc(p.reply_to_handle)}</div>
-           <div class="quote sub">${esc((p.reply_to_text ?? "").slice(0, 160))}</div>
-           ${replyUrl ? `<a class="sub" href="${esc(replyUrl)}" target="_blank" rel="noopener">view thread ↗</a>` : ""}`
-        : '<span class="sub">—</span>'
-    }</td>
-    <td class="sub">${p.band_name ? esc(p.band_name) : "—"}${
-      p.song_title ? `<br><em>${esc(p.song_title)}</em>` : ""
-    }</td>
-    <td class="mono sub">vec ${fmtScore(p.vector_score)}<br>rr&nbsp;&nbsp;${fmtScore(p.rerank_score)}</td>
-    <td>
-      <div class="vote" data-id="${p.id}">
-        <button data-vote="1"  class="${p.vote === 1 ? "on-up" : ""}"  title="Upvote">👍</button>
-        <button data-vote="-1" class="${p.vote === -1 ? "on-down" : ""}" title="Downvote — stops this line being reused">👎</button>
-      </div>
-    </td>
-    <td>${
-      url
-        ? `<a href="${esc(url)}" target="_blank" rel="noopener">open ↗</a>`
-        : '<span class="sub">—</span>'
-    }</td>
-  </tr>`;
 }

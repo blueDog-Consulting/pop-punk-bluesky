@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { esc, timeAgo, renderDashboard, pageHref } from "./dashboard";
 import type { PostRow, RunRow, Summary } from "./analytics";
-import type { Env } from "./env";
 
 describe("esc", () => {
   it("escapes HTML-significant characters", () => {
@@ -38,7 +37,6 @@ const summary: Summary = {
   dryRuns: 1,
   upvotes: 2,
   downvotes: 1,
-  unrated: 0,
   avgRerank: 0.812,
   lastPostAt: 999_000,
   corpusLines: 12_640,
@@ -77,16 +75,12 @@ const run: RunRow = {
   trigger: "cron",
   started_at: 998_000,
   finished_at: 998_002,
-  duration_ms: 2000,
   ok: 1,
   stats: '{"scanned":3,"answered":2}',
   error: null,
 };
 
-const env = {
-  AI_TEXT_MODEL: "@cf/google/gemma-4-26b-a4b-it",
-  DRY_RUN: "false",
-} as unknown as Env;
+const TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
 function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
   return renderDashboard({
@@ -99,7 +93,8 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     filter: {},
     page: { current: 1, size: 25, total: 1 },
     now: 1_000_000,
-    env,
+    dryRun: false,
+    textModel: TEXT_MODEL,
     ...over,
   });
 }
@@ -114,7 +109,7 @@ describe("renderDashboard", () => {
 
   it("shows the live/dry-run badge from env", () => {
     expect(render()).toContain(">LIVE<");
-    const dry = render({ env: { ...env, DRY_RUN: "true" } as unknown as Env });
+    const dry = render({ dryRun: true });
     expect(dry).toContain(">DRY RUN<");
   });
 
@@ -145,8 +140,17 @@ describe("renderDashboard", () => {
 
   it("renders current tuning values into the form", () => {
     const html = render();
-    expect(html).toContain('id="rerankTopN" name="rerankTopN" type="number" value="4"');
-    expect(html).toContain('id="matchTopK" name="matchTopK" type="number" value="25"');
+    expect(html).toMatch(/id="rerankTopN"[^>]*value="4"/);
+    expect(html).toMatch(/id="matchTopK"[^>]*value="25"/);
+  });
+
+  it("drives field bounds and hints from the settings SPEC, not hardcoded copy", () => {
+    const html = render();
+    // rerankTopN is 1–20 in SPEC — the input constraints and hint must agree.
+    expect(html).toMatch(/id="rerankTopN"[^>]*min="1"[^>]*max="20"/);
+    expect(html).toContain("1–20 · lines the LLM picks from");
+    expect(html).toMatch(/id="matchTopK"[^>]*min="1"[^>]*max="100"/);
+    expect(html).toContain("40–280 · keep short for copyright");
   });
 
   it("escapes untrusted post content", () => {
@@ -182,9 +186,13 @@ describe("pageHref", () => {
   });
 
   it("preserves active filters across pages", () => {
-    expect(pageHref({ search: "summer", kind: "reply", vote: "-1" }, 3)).toBe(
+    expect(pageHref({ search: "summer", kind: "reply", vote: -1 }, 3)).toBe(
       "/dashboard?q=summer&kind=reply&vote=-1&page=3",
     );
+  });
+
+  it("keeps vote=0 in the link (unrated is a real filter, not falsy-empty)", () => {
+    expect(pageHref({ vote: 0 }, 2)).toBe("/dashboard?vote=0&page=2");
   });
 
   it("encodes search terms", () => {

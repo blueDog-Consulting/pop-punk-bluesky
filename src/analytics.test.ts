@@ -1,5 +1,14 @@
-import { describe, it, expect, vi } from "vitest";
-import { bskyUrl, countPosts, getDownvotedLineIds, listPosts, setVote } from "./analytics";
+import { describe, it, expect } from "vitest";
+import {
+  bskyUrl,
+  countPosts,
+  getDownvotedLineIds,
+  isFiltered,
+  isVote,
+  listPosts,
+  parsePostFilter,
+  setVote,
+} from "./analytics";
 import type { Env } from "./env";
 
 describe("bskyUrl", () => {
@@ -40,27 +49,37 @@ function dbStub(result: unknown, meta: { changes?: number } = {}) {
   return { env: { DB } as unknown as Env, calls };
 }
 
+describe("isVote", () => {
+  it("accepts only -1, 0 and 1", () => {
+    expect(isVote(-1)).toBe(true);
+    expect(isVote(0)).toBe(true);
+    expect(isVote(1)).toBe(true);
+    expect(isVote(5)).toBe(false);
+    expect(isVote("1")).toBe(false);
+    expect(isVote(Number.NaN)).toBe(false);
+    expect(isVote(undefined)).toBe(false);
+  });
+});
+
 describe("setVote", () => {
-  it("stores the vote and timestamp", async () => {
+  it("stores the vote and a timestamp", async () => {
     const { env, calls } = dbStub(null, { changes: 1 });
-    expect(await setVote(env, 42, 1, 1_700_000_000)).toBe(true);
-    expect(calls[0].binds).toEqual([1, 1_700_000_000, 42]);
+    expect(await setVote(env, 42, 1)).toBe(true);
+    const [vote, votedAt, id] = calls[0].binds;
+    expect(vote).toBe(1);
+    expect(typeof votedAt).toBe("number");
+    expect(id).toBe(42);
   });
 
   it("clears voted_at when the vote is reset to 0", async () => {
     const { env, calls } = dbStub(null, { changes: 1 });
-    await setVote(env, 42, 0, 1_700_000_000);
+    await setVote(env, 42, 0);
     expect(calls[0].binds).toEqual([0, null, 42]);
   });
 
   it("reports false when no row matched", async () => {
     const { env } = dbStub(null, { changes: 0 });
-    expect(await setVote(env, 999, -1, 1)).toBe(false);
-  });
-
-  it("rejects an invalid vote value", async () => {
-    const { env } = dbStub(null);
-    await expect(setVote(env, 1, 5, 1)).rejects.toThrow(/-1, 0 or 1/);
+    expect(await setVote(env, 999, -1)).toBe(false);
   });
 });
 
@@ -132,16 +151,48 @@ describe("countPosts", () => {
   });
 
   it("shares the WHERE clause with listPosts so they cannot drift", async () => {
-    const filter = { kind: "original" as const, vote: 1, search: "x" };
+    const filter = { kind: "original" as const, vote: 1 as const, search: "x" };
     const a = dbStub([]);
     await listPosts(a.env, filter);
     const b = dbStub({ n: 0 });
     await countPosts(b.env, filter);
 
-    const whereOf = (sql: string) => sql.slice(sql.indexOf("WHERE"), sql.indexOf("ORDER") >>> 0 || undefined);
-    expect(whereOf(a.calls[0].sql).startsWith("WHERE")).toBe(true);
+    expect(a.calls[0].sql).toContain("WHERE");
     // Same filter binds, in the same order; list just appends limit/offset.
     expect(a.calls[0].binds.slice(0, b.calls[0].binds.length)).toEqual(b.calls[0].binds);
+  });
+});
+
+describe("parsePostFilter", () => {
+  const parse = (qs: string) => parsePostFilter(new URL(`https://x/dashboard${qs}`));
+
+  it("reads valid kind, vote and search", () => {
+    expect(parse("?kind=reply&vote=-1&q=summer")).toEqual({
+      kind: "reply",
+      vote: -1,
+      search: "summer",
+    });
+  });
+
+  it("keeps vote=0 (unrated is a real filter, not falsy-empty)", () => {
+    expect(parse("?vote=0").vote).toBe(0);
+  });
+
+  it("drops invalid values instead of passing them to SQL", () => {
+    expect(parse("?kind=bogus&vote=9&q=")).toEqual({
+      kind: undefined,
+      vote: undefined,
+      search: undefined,
+    });
+  });
+});
+
+describe("isFiltered", () => {
+  it("is false only when nothing is applied", () => {
+    expect(isFiltered({})).toBe(false);
+    expect(isFiltered({ vote: 0 })).toBe(true); // unrated counts as filtered
+    expect(isFiltered({ kind: "reply" })).toBe(true);
+    expect(isFiltered({ search: "x" })).toBe(true);
   });
 });
 
@@ -155,6 +206,3 @@ describe("vote-driven exclusion", () => {
     expect(kept.map((k) => k.id)).toEqual(["good-line"]);
   });
 });
-
-// Silence unused-import lint concerns in strict mode.
-void vi;

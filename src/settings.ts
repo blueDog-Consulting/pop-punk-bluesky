@@ -1,75 +1,131 @@
 import type { Env } from "./env";
-import { matchTopK, rerankTopN, snippetMaxChars } from "./env";
 
 // Runtime-tunable settings.
 //
 // `wrangler.jsonc` vars are baked in at deploy time, so they can't be changed from
 // the dashboard. These helpers resolve KV overrides on top of those vars: the env
 // var is the default, and anything saved via the dashboard wins until it's cleared.
+//
+// SPEC is the single source of truth — the `Settings` type, the clamp bounds, the
+// env parsing, and the dashboard's form fields are all derived from it, so adding
+// a tunable is one entry here plus a wrangler.jsonc var.
 
 const K_SETTINGS = "settings:overrides";
 
-export interface Settings {
-  matchTopK: number;
-  rerankTopN: number;
-  snippetMaxChars: number;
+interface Spec {
+  envVar: keyof Env;
+  fallback: number;
+  min: number;
+  max: number;
+  label: string;
+  hint: string;
 }
 
-/** Which keys the dashboard is allowed to override, with sane guard rails. */
-const BOUNDS: Record<keyof Settings, { min: number; max: number }> = {
-  matchTopK: { min: 1, max: 100 },
-  rerankTopN: { min: 1, max: 20 },
-  snippetMaxChars: { min: 40, max: 280 },
-};
+export const SPEC = {
+  matchTopK: {
+    envVar: "MATCH_TOP_K",
+    fallback: 25,
+    min: 1,
+    max: 100,
+    label: "Vectorize recall (topK)",
+    hint: "candidates fetched",
+  },
+  rerankTopN: {
+    envVar: "RERANK_TOP_N",
+    fallback: 4,
+    min: 1,
+    max: 20,
+    label: "Rerank shortlist (topN)",
+    hint: "lines the LLM picks from",
+  },
+  snippetMaxChars: {
+    envVar: "SNIPPET_MAX_CHARS",
+    fallback: 150,
+    min: 40,
+    max: 280,
+    label: "Snippet max chars",
+    hint: "keep short for copyright",
+  },
+} as const satisfies Record<string, Spec>;
 
-export function defaults(env: Env): Settings {
-  return {
-    matchTopK: matchTopK(env),
-    rerankTopN: rerankTopN(env),
-    snippetMaxChars: snippetMaxChars(env),
-  };
-}
+export type SettingKey = keyof typeof SPEC;
+export type Settings = Record<SettingKey, number>;
+
+export const SETTING_KEYS = Object.keys(SPEC) as SettingKey[];
 
 /** Clamp a value into its allowed range; returns null if not a usable number. */
-export function clamp(key: keyof Settings, value: unknown): number | null {
+export function clamp(key: SettingKey, value: unknown): number | null {
   const n = typeof value === "number" ? value : Number.parseInt(String(value), 10);
   if (!Number.isFinite(n)) return null;
-  const { min, max } = BOUNDS[key];
+  const { min, max } = SPEC[key];
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
-/** Effective settings: env defaults with any stored overrides applied. */
-export async function loadSettings(env: Env): Promise<Settings> {
-  const base = defaults(env);
-  let stored: Partial<Record<keyof Settings, unknown>> | null = null;
-  try {
-    stored = await env.STATE.get(K_SETTINGS, "json");
-  } catch {
-    stored = null; // never let a settings read break a run
+/** Deploy-time defaults, parsed from the wrangler.jsonc vars. */
+export function defaults(env: Env): Settings {
+  const out = {} as Settings;
+  for (const key of SETTING_KEYS) {
+    const spec = SPEC[key];
+    const parsed = Number.parseInt(String(env[spec.envVar] ?? ""), 10);
+    out[key] = Number.isFinite(parsed) ? parsed : spec.fallback;
   }
-  if (!stored) return base;
+  return out;
+}
 
+type Overrides = Partial<Record<SettingKey, number>>;
+
+/** Single KV read of the override blob. Never throws — a bad read means "no overrides". */
+async function readOverrides(env: Env): Promise<Overrides> {
+  try {
+    return (await env.STATE.get<Overrides>(K_SETTINGS, "json")) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Pure merge of stored overrides onto the deploy-time defaults. */
+function applyOverrides(base: Settings, stored: Overrides): Settings {
   const out = { ...base };
-  for (const key of Object.keys(BOUNDS) as Array<keyof Settings>) {
-    if (stored[key] === undefined || stored[key] === null) continue;
-    const v = clamp(key, stored[key]);
+  for (const key of SETTING_KEYS) {
+    const raw = stored[key];
+    if (raw === undefined || raw === null) continue;
+    const v = clamp(key, raw);
     if (v !== null) out[key] = v;
   }
   return out;
 }
 
-/** Merge and persist overrides. Only known, in-range keys are stored. */
-export async function saveSettings(
-  env: Env,
-  patch: Partial<Record<keyof Settings, unknown>>,
-): Promise<Settings> {
-  const current = (await env.STATE.get<Record<string, number>>(K_SETTINGS, "json")) ?? {};
-  const next: Record<string, number> = { ...current };
+export interface Resolved {
+  settings: Settings;
+  /** Keys currently overridden, for showing "modified" in the UI. */
+  overridden: SettingKey[];
+}
 
-  for (const key of Object.keys(BOUNDS) as Array<keyof Settings>) {
+/** Effective settings plus which keys are overridden, from one KV read. */
+export async function resolveSettings(env: Env): Promise<Resolved> {
+  const stored = await readOverrides(env);
+  return {
+    settings: applyOverrides(defaults(env), stored),
+    overridden: SETTING_KEYS.filter((k) => stored[k] !== undefined),
+  };
+}
+
+/** Effective settings: env defaults with any stored overrides applied. */
+export async function loadSettings(env: Env): Promise<Settings> {
+  return applyOverrides(defaults(env), await readOverrides(env));
+}
+
+/**
+ * Merge and persist overrides. Only known, in-range keys are stored; an empty
+ * value clears an override, falling back to the deployed default. Returns the
+ * effective result computed from data in hand — no read-after-write.
+ */
+export async function saveSettings(env: Env, patch: Record<string, unknown>): Promise<Resolved> {
+  const next: Overrides = { ...(await readOverrides(env)) };
+
+  for (const key of SETTING_KEYS) {
     if (!(key in patch)) continue;
     const raw = patch[key];
-    // An empty value clears the override, falling back to the env default.
     if (raw === "" || raw === null) {
       delete next[key];
       continue;
@@ -79,11 +135,8 @@ export async function saveSettings(
   }
 
   await env.STATE.put(K_SETTINGS, JSON.stringify(next));
-  return loadSettings(env);
-}
-
-/** Which settings are currently overridden (for showing "modified" in the UI). */
-export async function overriddenKeys(env: Env): Promise<Array<keyof Settings>> {
-  const stored = (await env.STATE.get<Record<string, number>>(K_SETTINGS, "json")) ?? {};
-  return (Object.keys(BOUNDS) as Array<keyof Settings>).filter((k) => stored[k] !== undefined);
+  return {
+    settings: applyOverrides(defaults(env), next),
+    overridden: SETTING_KEYS.filter((k) => next[k] !== undefined),
+  };
 }

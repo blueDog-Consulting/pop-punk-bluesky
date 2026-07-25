@@ -1,5 +1,4 @@
 import type { Env } from "./../env";
-import { snippetMaxChars } from "./../env";
 import { isFetchCached, setFetchCached } from "./../state";
 
 // Fetch lyrics for a known (artist, title) from ToS-permissible lyrics APIs and
@@ -63,13 +62,16 @@ async function fetchFromLyricsOvh(artist: string, title: string): Promise<string
 /**
  * Fetch short candidate lines for one song. Tries LRCLIB first, then lyrics.ovh.
  * Uses a D1-backed cache to avoid re-hitting the APIs. `now` is unix seconds.
+ *
+ * `maxChars` is required so callers pass the resolved (dashboard-tunable) value —
+ * defaulting to the raw env var here would silently bypass the KV override.
  */
 export async function fetchLines(
   env: Env,
   artist: string,
   title: string,
   now: number,
-  maxChars: number = snippetMaxChars(env),
+  maxChars: number,
 ): Promise<FetchResult | null> {
   const sources: Array<{ name: FetchResult["source"]; fn: () => Promise<string | null> }> = [
     { name: "lrclib", fn: () => fetchFromLrclib(artist, title) },

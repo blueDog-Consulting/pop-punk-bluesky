@@ -5,7 +5,10 @@ import type { Env } from "./env";
 describe("formatSnippet", () => {
   it("appends band + song attribution", () => {
     // Synthetic line — not real lyrics.
-    const s = formatSnippet({ line: "we drove around all night", band: "Example Band", song: "Sample Song" });
+    const s = formatSnippet(
+      { line: "we drove around all night", band: "Example Band", song: "Sample Song" },
+      150,
+    );
     expect(s).toContain("we drove around all night");
     expect(s).toContain("— Example Band");
     expect(s).toContain("“Sample Song”");
@@ -13,8 +16,16 @@ describe("formatSnippet", () => {
 
   it("stays within the 300-grapheme Bluesky limit and truncates long lines", () => {
     const long = "a ".repeat(200).trim();
-    const s = formatSnippet({ line: long, band: "B", song: "S" });
+    const s = formatSnippet({ line: long, band: "B", song: "S" }, 300);
     expect([...s].length).toBeLessThanOrEqual(300);
+    expect(s).toContain("…");
+  });
+
+  it("applies the tunable copyright cap when it is tighter than the post limit", () => {
+    const long = "a ".repeat(200).trim();
+    const s = formatSnippet({ line: long, band: "B", song: "S" }, 50);
+    // The line itself is capped at 50; attribution is added on top.
+    expect(s.split("\n")[0].length).toBeLessThanOrEqual(50);
     expect(s).toContain("…");
   });
 });
@@ -34,10 +45,12 @@ describe("matchLyric pipeline", () => {
       AI_EMBED_MODEL: "embed-model",
       AI_RERANK_MODEL: "rerank-model",
       AI_TEXT_MODEL: "text-model",
-      MATCH_TOP_K: "25",
-      RERANK_TOP_N: "2",
     } as unknown as Env;
   }
+
+  // Settings are passed in explicitly — matchLyric no longer loads them itself.
+  const settings = { matchTopK: 25, rerankTopN: 2, snippetMaxChars: 150 };
+  const noExclusions = new Set<string>();
 
   it("runs embed -> rerank -> pick and returns the LLM's choice from the shortlist", async () => {
     const run = vi.fn().mockImplementation((model: string) => {
@@ -50,7 +63,7 @@ describe("matchLyric pipeline", () => {
     });
 
     const env = makeEnv(run);
-    const match = await matchLyric(env, "what happened after high school?");
+    const match = await matchLyric(env, "what happened after high school?", settings, noExclusions);
 
     expect(match).not.toBeNull();
     expect(match!.id).toBe("c");
@@ -75,12 +88,34 @@ describe("matchLyric pipeline", () => {
   it("returns null on an empty corpus", async () => {
     const env = makeEnv(vi.fn().mockResolvedValue({ data: [[0.1]] }));
     (env.LYRICS_INDEX.query as ReturnType<typeof vi.fn>).mockResolvedValue({ matches: [] });
-    expect(await matchLyric(env, "anything")).toBeNull();
+    expect(await matchLyric(env, "anything", settings, noExclusions)).toBeNull();
   });
 
   it("returns null for blank input without calling the models", async () => {
     const run = vi.fn();
-    expect(await matchLyric(makeEnv(run), "   ")).toBeNull();
+    expect(await matchLyric(makeEnv(run), "   ", settings, noExclusions)).toBeNull();
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("drops downvoted lines before they reach the reranker", async () => {
+    const run = vi.fn().mockImplementation((model: string) => {
+      if (model === "embed-model") return Promise.resolve({ data: [[0.1]] });
+      if (model === "rerank-model") return Promise.resolve({ response: [{ id: 0, score: 0.9 }] });
+      return Promise.resolve({ response: '{"choice": 1, "reason": "ok"}' });
+    });
+    const env = makeEnv(run);
+
+    const match = await matchLyric(env, "a post", settings, new Set(["a", "b"]));
+
+    // Only the un-downvoted "c" survives to the reranker, and is what's returned.
+    const rerankCall = run.mock.calls.find((c) => c[0] === "rerank-model");
+    expect(rerankCall).toBeUndefined(); // single candidate short-circuits rerank
+    expect(match!.id).toBe("c");
+  });
+
+  it("returns null when every candidate is excluded", async () => {
+    const run = vi.fn().mockResolvedValue({ data: [[0.1]] });
+    const env = makeEnv(run);
+    expect(await matchLyric(env, "a post", settings, new Set(["a", "b", "c"]))).toBeNull();
   });
 });

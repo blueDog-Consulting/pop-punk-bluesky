@@ -1,26 +1,28 @@
-import type { Env } from "./env";
+import { isDryRun, nowSeconds, type Env } from "./env";
+import { countLyricLines } from "./state";
 
 // Recording and querying of runs, posts, and feedback for the dashboard.
 
 export type PostKind = "reply" | "original";
+export type Vote = -1 | 0 | 1;
+
+export const isVote = (v: unknown): v is Vote => v === -1 || v === 0 || v === 1;
 
 export interface RecordPostInput {
-  uri?: string | null;
-  cid?: string | null;
+  uri?: string;
+  cid?: string;
   kind: PostKind;
   text: string;
-  lineId?: string | null;
-  bandName?: string | null;
-  songTitle?: string | null;
-  vectorScore?: number | null;
-  rerankScore?: number | null;
-  pickReason?: string | null;
-  textModel?: string | null;
-  replyToUri?: string | null;
-  replyToHandle?: string | null;
-  replyToText?: string | null;
-  dryRun: boolean;
-  createdAt: number;
+  lineId?: string;
+  bandName?: string;
+  songTitle?: string;
+  vectorScore?: number;
+  rerankScore?: number;
+  pickReason?: string;
+  textModel?: string;
+  replyToUri?: string;
+  replyToHandle?: string;
+  replyToText?: string;
 }
 
 export interface PostRow {
@@ -50,8 +52,8 @@ export interface RunRow {
   kind: string;
   trigger: string;
   started_at: number;
+  /** Null while running. Duration is derived from the two timestamps. */
   finished_at: number | null;
-  duration_ms: number | null;
   ok: number | null;
   stats: string | null;
   error: string | null;
@@ -59,6 +61,10 @@ export interface RunRow {
 
 // ---- writes ------------------------------------------------------------------
 
+/**
+ * Persist a composed post. `dry_run` and `created_at` are derived here rather than
+ * asked of every caller.
+ */
 export async function recordPost(env: Env, p: RecordPostInput): Promise<void> {
   // ON CONFLICT keeps re-delivery of the same post from creating duplicates.
   await env.DB.prepare(
@@ -70,38 +76,23 @@ export async function recordPost(env: Env, p: RecordPostInput): Promise<void> {
      ON CONFLICT(uri) DO NOTHING`,
   )
     .bind(
-      p.uri ?? null,
-      p.cid ?? null,
-      p.kind,
-      p.text,
-      p.lineId ?? null,
-      p.bandName ?? null,
-      p.songTitle ?? null,
-      p.vectorScore ?? null,
-      p.rerankScore ?? null,
-      p.pickReason ?? null,
-      p.textModel ?? null,
-      p.replyToUri ?? null,
-      p.replyToHandle ?? null,
-      p.replyToText ?? null,
-      p.dryRun ? 1 : 0,
-      p.createdAt,
+      ...[
+        p.uri, p.cid, p.kind, p.text, p.lineId, p.bandName, p.songTitle,
+        p.vectorScore, p.rerankScore, p.pickReason, p.textModel,
+        p.replyToUri, p.replyToHandle, p.replyToText,
+      ].map((v) => v ?? null),
+      isDryRun(env) ? 1 : 0,
+      nowSeconds(),
     )
     .run();
 }
 
-/** Open a run record and return its id (or null if the write failed). */
-export async function startRun(
-  env: Env,
-  kind: string,
-  trigger: "cron" | "manual",
-  startedAt: number,
-): Promise<number | null> {
+async function startRun(env: Env, kind: string, trigger: Trigger): Promise<number | null> {
   try {
     const res = await env.DB.prepare(
       `INSERT INTO runs (kind, trigger, started_at) VALUES (?, ?, ?) RETURNING id`,
     )
-      .bind(kind, trigger, startedAt)
+      .bind(kind, trigger, nowSeconds())
       .first<{ id: number }>();
     return res?.id ?? null;
   } catch {
@@ -109,10 +100,9 @@ export async function startRun(
   }
 }
 
-export async function finishRun(
+async function finishRun(
   env: Env,
   id: number | null,
-  finishedAt: number,
   ok: boolean,
   stats?: unknown,
   error?: string,
@@ -120,13 +110,10 @@ export async function finishRun(
   if (id == null) return;
   try {
     await env.DB.prepare(
-      `UPDATE runs
-         SET finished_at = ?, duration_ms = (? - started_at) * 1000, ok = ?, stats = ?, error = ?
-       WHERE id = ?`,
+      `UPDATE runs SET finished_at = ?, ok = ?, stats = ?, error = ? WHERE id = ?`,
     )
       .bind(
-        finishedAt,
-        finishedAt,
+        nowSeconds(),
         ok ? 1 : 0,
         stats === undefined ? null : JSON.stringify(stats),
         error ?? null,
@@ -138,13 +125,37 @@ export async function finishRun(
   }
 }
 
+export type Trigger = "cron" | "manual";
+
+/**
+ * Run `fn` with a run record around it: one place that owns opening the row,
+ * timing, logging, and closing it on both success and failure. Both the cron and
+ * the manual HTTP path go through this so run accounting can't drift between them.
+ * Re-throws so callers can shape their own response.
+ */
+export async function withRun<T>(
+  env: Env,
+  kind: string,
+  trigger: Trigger,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const id = await startRun(env, kind, trigger);
+  try {
+    const result = await fn();
+    console.log(`${trigger}:${kind}`, JSON.stringify(result ?? null));
+    await finishRun(env, id, true, result);
+    return result;
+  } catch (err) {
+    console.error(`${trigger}:${kind} failed`, err);
+    await finishRun(env, id, false, undefined, String(err));
+    throw err;
+  }
+}
+
 /** Record a 👍 (1), 👎 (-1) or clear (0). Returns true if a row was updated. */
-export async function setVote(env: Env, postId: number, vote: number, now: number): Promise<boolean> {
-  if (![-1, 0, 1].includes(vote)) throw new Error("vote must be -1, 0 or 1");
-  const res = await env.DB.prepare(
-    `UPDATE posts SET vote = ?, voted_at = ? WHERE id = ?`,
-  )
-    .bind(vote, vote === 0 ? null : now, postId)
+export async function setVote(env: Env, postId: number, vote: Vote): Promise<boolean> {
+  const res = await env.DB.prepare(`UPDATE posts SET vote = ?, voted_at = ? WHERE id = ?`)
+    .bind(vote, vote === 0 ? null : nowSeconds(), postId)
     .run();
   return (res.meta?.changes ?? 0) > 0;
 }
@@ -158,7 +169,6 @@ export interface Summary {
   dryRuns: number;
   upvotes: number;
   downvotes: number;
-  unrated: number;
   avgRerank: number | null;
   lastPostAt: number | null;
   corpusLines: number;
@@ -167,29 +177,28 @@ export interface Summary {
 }
 
 export async function getSummary(env: Env, now: number): Promise<Summary> {
-  const since = now - 86_400;
-  const p = await env.DB.prepare(
-    `SELECT
-       COUNT(*)                                        AS total,
-       SUM(CASE WHEN kind = 'reply' THEN 1 ELSE 0 END) AS replies,
-       SUM(CASE WHEN kind = 'original' THEN 1 ELSE 0 END) AS originals,
-       SUM(dry_run)                                    AS dry_runs,
-       SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END)       AS up,
-       SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END)      AS down,
-       SUM(CASE WHEN vote = 0 THEN 1 ELSE 0 END)       AS unrated,
-       AVG(rerank_score)                               AS avg_rerank,
-       MAX(created_at)                                 AS last_at
-     FROM posts`,
-  ).first<Record<string, number | null>>();
-
-  const r = await env.DB.prepare(
-    `SELECT COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS failed
-     FROM runs WHERE started_at >= ?`,
-  )
-    .bind(since)
-    .first<{ n: number; failed: number | null }>();
-
-  const c = await env.DB.prepare(`SELECT COUNT(*) AS n FROM lyric_lines`).first<{ n: number }>();
+  // Three independent reads — issued concurrently rather than in series.
+  const [p, r, corpusLines] = await Promise.all([
+    env.DB.prepare(
+      `SELECT
+         COUNT(*)                                          AS total,
+         SUM(CASE WHEN kind = 'reply' THEN 1 ELSE 0 END)   AS replies,
+         SUM(CASE WHEN kind = 'original' THEN 1 ELSE 0 END) AS originals,
+         SUM(dry_run)                                      AS dry_runs,
+         SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END)         AS up,
+         SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END)        AS down,
+         AVG(rerank_score)                                 AS avg_rerank,
+         MAX(created_at)                                   AS last_at
+       FROM posts`,
+    ).first<Record<string, number | null>>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS failed
+       FROM runs WHERE started_at >= ?`,
+    )
+      .bind(now - 86_400)
+      .first<{ n: number; failed: number | null }>(),
+    countLyricLines(env),
+  ]);
 
   return {
     totalPosts: p?.total ?? 0,
@@ -198,10 +207,9 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
     dryRuns: p?.dry_runs ?? 0,
     upvotes: p?.up ?? 0,
     downvotes: p?.down ?? 0,
-    unrated: p?.unrated ?? 0,
     avgRerank: p?.avg_rerank ?? null,
     lastPostAt: p?.last_at ?? null,
-    corpusLines: c?.n ?? 0,
+    corpusLines,
     runs24h: r?.n ?? 0,
     failures24h: r?.failed ?? 0,
   };
@@ -209,10 +217,30 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
 
 export interface PostFilter {
   kind?: PostKind;
-  vote?: number;
+  vote?: Vote;
   search?: string;
   limit?: number;
   offset?: number;
+}
+
+/**
+ * Parse and validate the filter query params. Shared by the dashboard and
+ * /api/posts so a new filter reaches both views at once — the same reason
+ * `postsWhere` is shared between listing and counting.
+ */
+export function parsePostFilter(url: URL): PostFilter {
+  const kind = url.searchParams.get("kind");
+  const vote = Number.parseInt(url.searchParams.get("vote") ?? "", 10);
+  return {
+    kind: kind === "reply" || kind === "original" ? kind : undefined,
+    vote: isVote(vote) ? vote : undefined,
+    search: url.searchParams.get("q") || undefined,
+  };
+}
+
+/** True when any filter is actually applied (note: vote 0 is a real filter). */
+export function isFiltered(f: PostFilter): boolean {
+  return f.kind !== undefined || f.vote !== undefined || f.search !== undefined;
 }
 
 /** Build the shared WHERE clause so listing and counting can't drift apart. */

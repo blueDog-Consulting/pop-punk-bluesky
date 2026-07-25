@@ -1,7 +1,6 @@
 import type { Env } from "./env";
 import { embed, rerank, pickBestLyric, type Candidate } from "./ai";
-import { loadSettings, type Settings } from "./settings";
-import { getDownvotedLineIds } from "./analytics";
+import type { Settings } from "./settings";
 
 export interface Match {
   id: string;
@@ -15,32 +14,26 @@ export interface Match {
   reason: string;
 }
 
-export interface MatchOptions {
-  /** Pre-resolved settings; loaded from KV when omitted. */
-  settings?: Settings;
-  /** Lyric line ids to exclude (downvoted); loaded when omitted. */
-  exclude?: Set<string>;
-}
-
 /**
  * Contextual lyric match for a Bluesky post:
  *   embed(post) -> Vectorize top-K -> cross-encoder rerank -> LLM picks the best line.
  *
  * The wide Vectorize recall gives the reranker plenty to work with; the reranker
  * then cheaply discards the near-misses so the LLM only judges a short list.
- * Lines from downvoted posts are filtered out so feedback tunes future replies.
  * Returns null if the corpus has no usable candidates.
+ *
+ * `settings` and `exclude` are required rather than lazily loaded: callers resolve
+ * them once per batch, and Vectorize can't express the exclusion predicate itself
+ * (unlike the SQL line source in state.ts), so it is applied to the results here.
  */
 export async function matchLyric(
   env: Env,
   postText: string,
-  opts: MatchOptions = {},
+  settings: Settings,
+  exclude: Set<string>,
 ): Promise<Match | null> {
   const cleaned = postText.trim();
   if (!cleaned) return null;
-
-  const settings = opts.settings ?? (await loadSettings(env));
-  const exclude = opts.exclude ?? (await getDownvotedLineIds(env));
 
   const queryVec = await embed(env, cleaned);
 
@@ -84,10 +77,13 @@ export async function matchLyric(
  *
  * Capped twice: by `maxChars` (the copyright guard rail, tunable) and by Bluesky's
  * hard 300-grapheme post limit minus the attribution. The tighter one wins.
+ *
+ * `maxChars` is required on purpose — a default would silently disable the
+ * copyright cap for any caller that forgot it.
  */
 export function formatSnippet(
   match: { line: string; band: string; song: string },
-  maxChars = 300,
+  maxChars: number,
 ): string {
   const attribution = `\n— ${match.band}, “${match.song}”`;
   const budget = Math.min(maxChars, 300 - attribution.length);

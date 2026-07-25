@@ -1,5 +1,4 @@
-import type { Env } from "./env";
-import { isDryRun } from "./env";
+import { isDryRun, nowSeconds, type Env } from "./env";
 import { handleMentions } from "./replies";
 import { publishOriginal } from "./originalPost";
 import { buildCorpus, embedPending } from "./lyrics/corpus";
@@ -7,31 +6,58 @@ import { countLyricLines } from "./state";
 import {
   bandLeaderboard,
   countPosts,
-  finishRun,
   getSummary,
+  isFiltered,
+  isVote,
   listPosts,
   listRuns,
+  parsePostFilter,
   setVote,
-  startRun,
-  type PostKind,
+  withRun,
 } from "./analytics";
-import { loadSettings, saveSettings, overriddenKeys } from "./settings";
+import { resolveSettings, saveSettings } from "./settings";
 import { renderDashboard } from "./dashboard";
-
-// Cron schedules (must match wrangler.jsonc "triggers.crons").
-const CRON_POLL = "*/10 * * * *";
-const CRON_POST = "0 15 * * *";
-const CRON_REFRESH = "0 4 * * 1";
-
-const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 // Session cookie for the dashboard, established by ?key=<MANUAL_TRIGGER_KEY>.
 const COOKIE = "ppb_auth";
+const PAGE_SIZE = 25;
+
+/**
+ * The jobs this Worker runs. Keyed by cron expression (must match
+ * wrangler.jsonc "triggers.crons"); the same `run` functions back the manual
+ * /run/<kind> routes, so there's one definition of what each job does.
+ */
+type JobKind = "poll" | "post" | "refresh";
+interface Job {
+  cron: string;
+  run: (env: Env) => Promise<unknown>;
+}
+
+const JOBS: Record<JobKind, Job> = {
+  poll: { cron: "*/10 * * * *", run: (env) => handleMentions(env) },
+  post: { cron: "0 15 * * *", run: async (env) => ({ lineId: await publishOriginal(env) }) },
+  refresh: {
+    cron: "0 4 * * 1",
+    run: async (env) => ({
+      ...(await buildCorpus(env, nowSeconds())),
+      embedded: await embedPending(env),
+    }),
+  },
+};
+
+const jobForCron = (cron: string): JobKind | undefined =>
+  (Object.keys(JOBS) as JobKind[]).find((k) => JOBS[k].cron === cron);
 
 export default {
   // ---- Scheduled (cron) entry ------------------------------------------------
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(route(event.cron, env));
+    const kind = jobForCron(event.cron);
+    if (!kind) {
+      console.log("cron: unknown schedule", event.cron);
+      return;
+    }
+    // withRun records the outcome; swallow here so a failure doesn't reject scheduled().
+    ctx.waitUntil(withRun(env, kind, "cron", () => JOBS[kind].run(env)).catch(() => {}));
   },
 
   // ---- HTTP entry: dashboard, API, health, guarded manual triggers -----------
@@ -43,35 +69,31 @@ export default {
       return json({ ok: true, dryRun: isDryRun(env), corpusLines: lines });
     }
 
-    const authed = isAuthorized(request, url, env);
+    // One gate: resolve how (or whether) this request authenticated, once.
+    const auth = authenticate(request, url, env);
 
-    // Root redirects into the dashboard, preserving a ?key= handoff.
     if (url.pathname === "/") {
       const key = url.searchParams.get("key");
       return redirect(key ? `/dashboard?key=${encodeURIComponent(key)}` : "/dashboard");
     }
 
     if (url.pathname === "/dashboard") {
-      if (!authed) return unauthorizedPage();
-      return withSession(await dashboard(request, env, url), request, url, env);
+      if (!auth) return unauthorizedPage();
+      return withSession(await dashboard(env, url), auth, env);
     }
 
     if (url.pathname.startsWith("/api/")) {
-      if (!authed) return json({ error: "unauthorized" }, 401);
-      return api(url.pathname.slice("/api/".length), request, env);
+      if (!auth) return json({ error: "unauthorized" }, 401);
+      return api(url.pathname.slice("/api/".length), request, url, env);
     }
 
     if (url.pathname.startsWith("/run/")) {
-      if (!authed) return json({ error: "unauthorized" }, 401);
+      if (!auth) return json({ error: "unauthorized" }, 401);
       const action = url.pathname.slice("/run/".length);
-      const started = nowSeconds();
-      const runId = await startRun(env, action, "manual", started);
       try {
-        const result = await runAction(action, env, url);
-        await finishRun(env, runId, nowSeconds(), true, result);
+        const result = await withRun(env, action, "manual", () => runAction(action, env, url));
         return json({ ok: true, action, dryRun: isDryRun(env), result });
       } catch (err) {
-        await finishRun(env, runId, nowSeconds(), false, undefined, String(err));
         return json({ ok: false, action, error: String(err) }, 500);
       }
     }
@@ -80,80 +102,37 @@ export default {
   },
 };
 
-// ---- cron routing ------------------------------------------------------------
-
-async function route(cron: string, env: Env): Promise<void> {
-  const kind = cron === CRON_POLL ? "poll" : cron === CRON_POST ? "post" : cron === CRON_REFRESH ? "refresh" : "unknown";
-  if (kind === "unknown") {
-    console.log("cron: unknown schedule", cron);
-    return;
-  }
-
-  const started = nowSeconds();
-  const runId = await startRun(env, kind, "cron", started);
-  try {
-    let stats: unknown;
-    switch (kind) {
-      case "poll":
-        stats = await handleMentions(env);
-        break;
-      case "post":
-        stats = { lineId: await publishOriginal(env) };
-        break;
-      case "refresh": {
-        const built = await buildCorpus(env, nowSeconds());
-        stats = { ...built, embedded: await embedPending(env) };
-        break;
-      }
-    }
-    console.log(`cron: ${kind}`, stats);
-    await finishRun(env, runId, nowSeconds(), true, stats);
-  } catch (err) {
-    console.error(`cron: ${kind} failed`, err);
-    await finishRun(env, runId, nowSeconds(), false, undefined, String(err));
-  }
-}
-
 // ---- dashboard ---------------------------------------------------------------
 
-async function dashboard(_request: Request, env: Env, url: URL): Promise<Response> {
+async function dashboard(env: Env, url: URL): Promise<Response> {
   const now = nowSeconds();
-  const kindParam = url.searchParams.get("kind");
-  const voteParam = url.searchParams.get("vote");
-  const search = url.searchParams.get("q") || undefined;
-
-  const kind: PostKind | undefined =
-    kindParam === "reply" || kindParam === "original" ? kindParam : undefined;
-  const vote =
-    voteParam === "1" || voteParam === "-1" || voteParam === "0"
-      ? Number.parseInt(voteParam, 10)
-      : undefined;
-
-  const filter = { kind, vote, search };
-  const pageSize = 25;
+  const filter = parsePostFilter(url);
   const page = Math.max(1, intParam(url, "page") ?? 1);
 
-  const [summary, posts, total, runs, settings, overridden, bands] = await Promise.all([
+  const [summary, posts, runs, resolved, bands] = await Promise.all([
     getSummary(env, now),
-    listPosts(env, { ...filter, limit: pageSize, offset: (page - 1) * pageSize }),
-    countPosts(env, filter),
+    listPosts(env, { ...filter, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
     listRuns(env, 20),
-    loadSettings(env),
-    overriddenKeys(env),
+    resolveSettings(env),
     bandLeaderboard(env, 10),
   ]);
+
+  // Unfiltered, the total is exactly what getSummary already counted — no need
+  // for a second full scan of `posts`.
+  const total = isFiltered(filter) ? await countPosts(env, filter) : summary.totalPosts;
 
   const html = renderDashboard({
     summary,
     posts,
     runs,
-    settings,
-    overridden,
+    settings: resolved.settings,
+    overridden: resolved.overridden,
     bands,
-    filter: { kind: kindParam ?? undefined, vote: voteParam ?? undefined, search },
-    page: { current: page, size: pageSize, total },
+    filter,
+    page: { current: page, size: PAGE_SIZE, total },
     now,
-    env,
+    dryRun: isDryRun(env),
+    textModel: env.AI_TEXT_MODEL,
   });
 
   return new Response(html, {
@@ -163,43 +142,38 @@ async function dashboard(_request: Request, env: Env, url: URL): Promise<Respons
 
 // ---- JSON API ----------------------------------------------------------------
 
-async function api(action: string, request: Request, env: Env): Promise<Response> {
+async function api(action: string, request: Request, url: URL, env: Env): Promise<Response> {
   if (action === "vote") {
     if (request.method !== "POST") return json({ error: "POST required" }, 405);
     const body = (await request.json().catch(() => null)) as { id?: unknown; vote?: unknown } | null;
     const id = Number(body?.id);
     const vote = Number(body?.vote);
-    if (!Number.isInteger(id) || ![-1, 0, 1].includes(vote)) {
+    if (!Number.isInteger(id) || !isVote(vote)) {
       return json({ error: "expected { id: number, vote: -1 | 0 | 1 }" }, 400);
     }
-    const updated = await setVote(env, id, vote, nowSeconds());
+    const updated = await setVote(env, id, vote);
     return updated ? json({ ok: true, id, vote }) : json({ error: "post not found" }, 404);
   }
 
   if (action === "settings") {
-    if (request.method === "GET") {
-      return json({ settings: await loadSettings(env), overridden: await overriddenKeys(env) });
-    }
+    if (request.method === "GET") return json(await resolveSettings(env));
     if (request.method !== "POST") return json({ error: "POST required" }, 405);
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return json({ error: "invalid JSON body" }, 400);
-    const settings = await saveSettings(env, body);
-    return json({ ok: true, settings, overridden: await overriddenKeys(env) });
+    return json({ ok: true, ...(await saveSettings(env, body)) });
   }
 
   if (action === "posts") {
-    const url = new URL(request.url);
+    // Same parser as the dashboard, so both views honour the same filters.
     const posts = await listPosts(env, {
-      search: url.searchParams.get("q") || undefined,
-      limit: Number.parseInt(url.searchParams.get("limit") || "50", 10),
-      offset: Number.parseInt(url.searchParams.get("offset") || "0", 10),
+      ...parsePostFilter(url),
+      limit: intParam(url, "limit") ?? 50,
+      offset: intParam(url, "offset") ?? 0,
     });
     return json({ posts });
   }
 
-  if (action === "summary") {
-    return json(await getSummary(env, nowSeconds()));
-  }
+  if (action === "summary") return json(await getSummary(env, nowSeconds()));
 
   return json({ error: `unknown api action: ${action}` }, 404);
 }
@@ -207,11 +181,9 @@ async function api(action: string, request: Request, env: Env): Promise<Response
 // ---- manual actions ----------------------------------------------------------
 
 async function runAction(action: string, env: Env, url: URL): Promise<unknown> {
+  if (action in JOBS) return JOBS[action as JobKind].run(env);
+
   switch (action) {
-    case "poll":
-      return handleMentions(env);
-    case "post":
-      return { lineId: await publishOriginal(env) };
     case "build-corpus":
       return buildCorpus(env, nowSeconds(), {
         maxBands: intParam(url, "maxBands"),
@@ -226,21 +198,23 @@ async function runAction(action: string, env: Env, url: URL): Promise<unknown> {
 
 // ---- auth / helpers ----------------------------------------------------------
 
+type Auth = "key" | "cookie";
+
 /**
- * Authorized by either ?key=<MANUAL_TRIGGER_KEY> or the session cookie it sets,
- * so dashboard links and fetches keep working after the first load.
+ * How this request authenticated, or null. `?key=` is the handoff; the cookie it
+ * sets keeps dashboard links and fetches working afterwards.
  */
-function isAuthorized(request: Request, url: URL, env: Env): boolean {
+function authenticate(request: Request, url: URL, env: Env): Auth | null {
   const key = env.MANUAL_TRIGGER_KEY;
-  if (!key) return false; // fail closed if the secret isn't configured
-  if (url.searchParams.get("key") === key) return true;
+  if (!key) return null; // fail closed if the secret isn't configured
+  if (url.searchParams.get("key") === key) return "key";
   const cookie = request.headers.get("cookie") ?? "";
-  return cookie.split(/;\s*/).some((c) => c === `${COOKIE}=${key}`);
+  return cookie.split(/;\s*/).some((c) => c === `${COOKIE}=${key}`) ? "cookie" : null;
 }
 
-/** Attach the session cookie when the caller authenticated via ?key=. */
-function withSession(res: Response, _request: Request, url: URL, env: Env): Response {
-  if (url.searchParams.get("key") !== env.MANUAL_TRIGGER_KEY) return res;
+/** Issue the session cookie for requests that authenticated via ?key=. */
+function withSession(res: Response, auth: Auth, env: Env): Response {
+  if (auth !== "key") return res;
   const out = new Response(res.body, res);
   // SameSite=Strict also serves as CSRF protection for the POST endpoints.
   out.headers.append(

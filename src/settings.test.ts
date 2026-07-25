@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { clamp, defaults, loadSettings, saveSettings, overriddenKeys } from "./settings";
+import { clamp, defaults, loadSettings, saveSettings, resolveSettings } from "./settings";
 import type { Env } from "./env";
 
 function envWith(stored: Record<string, number> | null) {
@@ -73,7 +73,7 @@ describe("saveSettings", () => {
   it("persists only known keys, clamped", async () => {
     const { env, put } = envWith({});
     // `bogus` mimics an unexpected field arriving from the dashboard POST body.
-    await saveSettings(env, { rerankTopN: "7", bogus: 1, matchTopK: 500 } as Record<string, unknown>);
+    await saveSettings(env, { rerankTopN: "7", bogus: 1, matchTopK: 500 });
     const written = JSON.parse(put.mock.calls[0][1] as string);
     expect(written).toEqual({ rerankTopN: 7, matchTopK: 100 });
     expect(written.bogus).toBeUndefined();
@@ -90,16 +90,28 @@ describe("saveSettings", () => {
     await saveSettings(env, { matchTopK: "" });
     expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ rerankTopN: 6 });
   });
+
+  it("returns the effective result without re-reading KV after the write", async () => {
+    const { env, get } = envWith({ matchTopK: 40 });
+    const res = await saveSettings(env, { rerankTopN: 6 });
+    expect(res.settings).toEqual({ matchTopK: 40, rerankTopN: 6, snippetMaxChars: 150 });
+    expect(res.overridden.sort()).toEqual(["matchTopK", "rerankTopN"]);
+    // One read (the merge base) — no read-after-write.
+    expect(get).toHaveBeenCalledTimes(1);
+  });
 });
 
-describe("overriddenKeys", () => {
-  it("lists only stored keys", async () => {
-    const { env } = envWith({ rerankTopN: 8 });
-    expect(await overriddenKeys(env)).toEqual(["rerankTopN"]);
+describe("resolveSettings", () => {
+  it("returns settings and overridden keys from a single KV read", async () => {
+    const { env, get } = envWith({ rerankTopN: 8 });
+    const res = await resolveSettings(env);
+    expect(res.settings).toEqual({ matchTopK: 25, rerankTopN: 8, snippetMaxChars: 150 });
+    expect(res.overridden).toEqual(["rerankTopN"]);
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
-  it("is empty when nothing is stored", async () => {
+  it("reports nothing overridden when KV is empty", async () => {
     const { env } = envWith(null);
-    expect(await overriddenKeys(env)).toEqual([]);
+    expect((await resolveSettings(env)).overridden).toEqual([]);
   });
 });

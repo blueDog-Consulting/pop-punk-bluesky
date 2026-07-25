@@ -102,14 +102,22 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   cursor. When adding flows, key new work in KV/D1 similarly.
 - **Config over code.** Model ids and cron cadences live in `wrangler.jsonc` vars so they change without a code
   edit. Keep the embedding model's dimensions in sync with the Vectorize index (currently 1024).
-- **Tunables go through `settings.ts`, not `env` directly.** `matchTopK`, `rerankTopN`, and `snippetMaxChars`
-  are dashboard-editable: the env var is the default and a KV entry overrides it. Read them via
-  `loadSettings(env)` — reading the raw env var re-breaks live tuning. Resolve settings **once per run** and
-  thread them down (see `handleMentions`), not per-item.
+- **Tunables live in `settings.ts`'s `SPEC` table.** `matchTopK`, `rerankTopN`, and `snippetMaxChars` are
+  dashboard-editable: the env var is the default and a KV entry overrides it. `SPEC` is the single source of
+  truth — the `Settings` type, clamp bounds, env parsing, and the dashboard form fields are all derived from
+  it, so a new tunable is one `SPEC` entry plus a `wrangler.jsonc` var. `env.ts` deliberately does **not**
+  export accessors for these; read them via `loadSettings(env)` / `resolveSettings(env)`. Resolve **once per
+  run** and thread them down (see `handleMentions`), not per item.
+- **`formatSnippet` and `fetchLines` take `maxChars` as a required argument.** No default — a default would
+  silently disable the copyright cap for any caller that forgot it.
 - **Analytics must never break the work.** `startRun`/`finishRun`/`getDownvotedLineIds` all swallow errors by
   design. A dashboard or D1 problem should cost visibility, never a reply.
-- **A 👎 is functional, not decorative.** Downvoted `line_id`s are excluded from Vectorize results and from
-  original-post selection. Keep that wired up when refactoring matching.
+- **A 👎 is functional, not decorative.** Line eligibility is enforced at the source: `getRandomLyricLines`
+  excludes downvoted lines **in SQL**, so any future line consumer inherits the filter. `matchLyric` also
+  filters its Vectorize results — that one is unavoidable, since Vectorize can't express the predicate.
+- **Run bookkeeping goes through `withRun(env, kind, trigger, fn)`.** Cron and the manual `/run/*` path both
+  use it, so run accounting can't drift between them. `JOBS` in `index.ts` is the one definition of what each
+  job does and which cron fires it.
 - **Escape everything rendered.** Post text and handles are attacker-controlled (anyone can @mention the bot).
   All dashboard interpolation goes through `esc()`.
 - **Secrets** (`BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`, `MANUAL_TRIGGER_KEY`) come from `wrangler secret` /

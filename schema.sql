@@ -70,20 +70,26 @@ CREATE TABLE IF NOT EXISTS posts (
   voted_at      INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
+-- Matches the dashboard's ORDER BY created_at DESC, id DESC (the id tiebreaker is
+-- part of the index so paging doesn't force a sort).
+CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_kind ON posts(kind);
-CREATE INDEX IF NOT EXISTS idx_posts_vote ON posts(vote);
+-- Covering index for the downvote-exclusion lookup, which runs on every poll and
+-- every original post: the projected line_id is served from the index itself.
+CREATE INDEX IF NOT EXISTS idx_posts_vote_line ON posts(vote, line_id);
 CREATE INDEX IF NOT EXISTS idx_posts_line ON posts(line_id);
+-- Supports the band leaderboard's GROUP BY.
+CREATE INDEX IF NOT EXISTS idx_posts_band ON posts(band_name);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_uri ON posts(uri) WHERE uri IS NOT NULL;
 
 -- One row per cron firing or manual trigger, for run analytics.
+-- Duration is derived from (finished_at - started_at); not stored separately.
 CREATE TABLE IF NOT EXISTS runs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   kind          TEXT NOT NULL,                -- 'poll' | 'post' | 'refresh' | manual action
   trigger       TEXT NOT NULL,                -- 'cron' | 'manual'
   started_at    INTEGER NOT NULL,
   finished_at   INTEGER,
-  duration_ms   INTEGER,
   ok            INTEGER,                      -- 1 success, 0 failure
   stats         TEXT,                         -- JSON blob of per-run counters
   error         TEXT

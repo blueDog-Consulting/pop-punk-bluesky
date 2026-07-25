@@ -1,24 +1,26 @@
 import type { Env } from "./env";
-import { isDryRun } from "./env";
 import { post } from "./bluesky";
 import { formatSnippet } from "./match";
-import { getRandomLyricLine, wasRecentlyPosted, markRecentlyPosted } from "./state";
-import { getDownvotedLineIds, recordPost } from "./analytics";
+import { getRandomLyricLines, wasRecentlyPosted, markRecentlyPosted } from "./state";
+import { recordPost } from "./analytics";
 import { loadSettings } from "./settings";
 
 /**
- * Publish one original post built from a random corpus line, avoiding lines used
- * recently and lines that were previously downvoted. Returns the chosen line's
- * id, or null if nothing suitable was found.
+ * Publish one original post from a random eligible corpus line.
+ *
+ * Downvoted lines are already excluded by `getRandomLyricLines` (in SQL), so the
+ * only check left here is the recent-use window. Candidates are fetched in one
+ * query — the random scan dominates the cost, so asking for a batch is far cheaper
+ * than re-querying per attempt.
  */
-export async function publishOriginal(env: Env, maxAttempts = 8): Promise<string | null> {
-  const downvoted = await getDownvotedLineIds(env);
-  const settings = await loadSettings(env);
+export async function publishOriginal(env: Env, candidates = 16): Promise<string | null> {
+  const [rows, settings] = await Promise.all([
+    getRandomLyricLines(env, candidates),
+    loadSettings(env),
+  ]);
+  if (rows.length === 0) return null; // empty corpus, or everything excluded
 
-  for (let i = 0; i < maxAttempts; i++) {
-    const row = await getRandomLyricLine(env);
-    if (!row) return null; // empty corpus
-    if (downvoted.has(row.id)) continue; // feedback: don't reuse a panned line
+  for (const row of rows) {
     if (await wasRecentlyPosted(env, row.id)) continue;
 
     const snippet = formatSnippet(
@@ -29,19 +31,16 @@ export async function publishOriginal(env: Env, maxAttempts = 8): Promise<string
     await markRecentlyPosted(env, row.id);
 
     await recordPost(env, {
-      uri: ref?.uri ?? null,
-      cid: ref?.cid ?? null,
+      uri: ref?.uri,
+      cid: ref?.cid,
       kind: "original",
       text: snippet,
       lineId: row.id,
       bandName: row.band_name,
       songTitle: row.song_title,
-      dryRun: isDryRun(env),
-      createdAt: Math.floor(Date.now() / 1000),
     });
 
-    console.log("original:", JSON.stringify({ band: row.band_name, song: row.song_title }));
     return row.id;
   }
-  return null;
+  return null; // every candidate was posted recently
 }

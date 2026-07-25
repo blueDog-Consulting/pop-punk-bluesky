@@ -24,9 +24,11 @@ export interface Env {
 }
 
 export const isDryRun = (env: Env): boolean => env.DRY_RUN !== "false";
-export const snippetMaxChars = (env: Env): number =>
-  Number.parseInt(env.SNIPPET_MAX_CHARS || "150", 10);
-export const matchTopK = (env: Env): number =>
-  Number.parseInt(env.MATCH_TOP_K || "25", 10);
-export const rerankTopN = (env: Env): number =>
-  Number.parseInt(env.RERANK_TOP_N || "4", 10);
+
+/** Current time in unix seconds — the unit every stored timestamp uses. */
+export const nowSeconds = (): number => Math.floor(Date.now() / 1000);
+
+// NOTE: the tunable values (MATCH_TOP_K, RERANK_TOP_N, SNIPPET_MAX_CHARS) are
+// deliberately NOT exported as accessors here. They are dashboard-editable, so
+// reading the raw var would bypass the KV override. Go through
+// `loadSettings(env)` in ./settings, which owns parsing these vars.

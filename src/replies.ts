@@ -1,9 +1,8 @@
 import type { Env } from "./env";
-import { isDryRun } from "./env";
 import { listMentions, reply, type MentionNotification } from "./bluesky";
 import { matchLyric, formatSnippet } from "./match";
 import { getNotifCursor, setNotifCursor, isHandled, markHandled } from "./state";
-import { loadSettings } from "./settings";
+import { loadSettings, type Settings } from "./settings";
 import { getDownvotedLineIds, recordPost } from "./analytics";
 
 // Lightweight guardrail: skip posts that look abusive/NSFW so the bot never
@@ -38,12 +37,16 @@ export interface PollStats {
  */
 export async function handleMentions(env: Env): Promise<PollStats> {
   const stats: PollStats = { scanned: 0, answered: 0, skipped: 0 };
+
+  // Settings and the downvote set don't depend on the mention list, so start them
+  // first and let them resolve behind the Bluesky round trip. Both are resolved
+  // once for the whole batch, not per mention.
+  const settingsP = loadSettings(env);
+  const excludeP = getDownvotedLineIds(env);
+
   const cursor = await getNotifCursor(env);
   const { mentions, cursor: next } = await listMentions(env, cursor);
-
-  // Resolve settings and the downvote exclusion set once for the whole batch.
-  const settings = await loadSettings(env);
-  const exclude = await getDownvotedLineIds(env);
+  const [settings, exclude] = await Promise.all([settingsP, excludeP]);
 
   for (const m of mentions) {
     stats.scanned++;
@@ -64,7 +67,7 @@ export async function handleMentions(env: Env): Promise<PollStats> {
 async function answerOne(
   env: Env,
   m: MentionNotification,
-  settings: Awaited<ReturnType<typeof loadSettings>>,
+  settings: Settings,
   exclude: Set<string>,
 ): Promise<boolean> {
   const botHandle = env.BLUESKY_HANDLE.replace(/^@/, "");
@@ -72,15 +75,15 @@ async function answerOne(
 
   if (!text || !isSafeToAnswer(text)) return false;
 
-  const match = await matchLyric(env, text, { settings, exclude });
+  const match = await matchLyric(env, text, settings, exclude);
   if (!match) return false;
 
   const snippet = formatSnippet(match, settings.snippetMaxChars);
   const ref = await reply(env, snippet, { root: m.root, parent: m.parent });
 
   await recordPost(env, {
-    uri: ref?.uri ?? null,
-    cid: ref?.cid ?? null,
+    uri: ref?.uri,
+    cid: ref?.cid,
     kind: "reply",
     text: snippet,
     lineId: match.id,
@@ -93,20 +96,6 @@ async function answerOne(
     replyToUri: m.uri,
     replyToHandle: m.authorHandle,
     replyToText: m.text,
-    dryRun: isDryRun(env),
-    createdAt: Math.floor(Date.now() / 1000),
   });
-
-  console.log(
-    "reply:",
-    JSON.stringify({
-      to: m.authorHandle,
-      band: match.band,
-      song: match.song,
-      score: match.score,
-      rerankScore: match.rerankScore,
-      reason: match.reason,
-    }),
-  );
   return true;
 }

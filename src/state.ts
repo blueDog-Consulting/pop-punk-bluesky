@@ -133,12 +133,26 @@ export async function getLyricLineById(env: Env, id: string): Promise<LyricLineR
     .first<LyricLineRow>();
 }
 
-export async function getRandomLyricLine(env: Env): Promise<LyricLineRow | null> {
-  // D1 supports ORDER BY RANDOM(); fine at this corpus scale.
-  return env.DB.prepare(
+/**
+ * Random eligible lines for original posts, best-effort shuffled by D1.
+ *
+ * Eligibility is enforced here rather than by each caller: lines whose posts were
+ * downvoted are excluded in SQL, so any future line consumer inherits the filter
+ * for free. Returns a batch because the scan+sort dominates the cost — fetching
+ * several candidates costs about the same as one and lets the caller retry
+ * in-memory instead of re-querying.
+ */
+export async function getRandomLyricLines(env: Env, limit = 16): Promise<LyricLineRow[]> {
+  const res = await env.DB.prepare(
     `SELECT id, song_id, band_name, song_title, line, char_len, embedded
-     FROM lyric_lines WHERE embedded = 1 ORDER BY RANDOM() LIMIT 1`,
-  ).first<LyricLineRow>();
+     FROM lyric_lines
+     WHERE embedded = 1
+       AND id NOT IN (SELECT line_id FROM posts WHERE vote = -1 AND line_id IS NOT NULL)
+     ORDER BY RANDOM() LIMIT ?`,
+  )
+    .bind(Math.max(1, limit))
+    .all<LyricLineRow>();
+  return res.results ?? [];
 }
 
 export async function countLyricLines(env: Env): Promise<number> {
