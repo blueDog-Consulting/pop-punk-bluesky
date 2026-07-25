@@ -97,7 +97,7 @@ pathology, slightly cheaper).
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
 | `src/lyrics/corpus.ts` | `buildCorpus`, `embedPending`, `lineId` |
-| `src/state.ts` | KV + D1 helpers |
+| `src/state.ts` | KV session/cursor/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
 
 ## Commands
@@ -142,6 +142,20 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   job does and which cron fires it.
 - **Escape everything rendered.** Post text and handles are attacker-controlled (anyone can @mention the bot).
   All dashboard interpolation goes through `esc()`.
+- **`lineId` is a persisted-data contract.** Its output keys the Vectorize index, `posts.line_id` (which is what
+  makes a thumbs-down retire a line), and the `recent:<id>` KV flags. Changing the hash orphans all of them, so
+  it is pinned by a **golden test** in `src/lyrics/corpus.test.ts` — fix the code, never the expectation. The
+  separator must stay a unicode **escape**, never a literal control byte: a raw NUL makes the file binary to
+  grep and diff (this already happened once).
+- **One agent per invocation.** `getAgent` memoizes on a `WeakMap<Env, ...>` because `resumeSession` is a network
+  call that also writes KV; without it a 25-mention poll paid 26 round trips. Don't call the SDK's session
+  methods outside `bluesky.ts`.
+- **`bluesky.ts` owns the platform.** `POST_MAX_GRAPHEMES` and the DRY_RUN send gate live there. `publish()` is
+  the single send choke point — `post`/`reply` are one-line aliases, so anything added to the send path (rate
+  limiting, retries, metrics) is added once.
+- **D1 writes in loops go through `env.DB.batch()`.** A corpus build inserts thousands of lines; one statement
+  per round trip does not fit a cron invocation. D1 caps bound parameters at 100 per statement, so prefer
+  `batch()` over multi-row `VALUES`, and `json_each(?)` over an `IN (?,?,...)` list.
 - **Secrets** (`BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`, `MANUAL_TRIGGER_KEY`) come from `wrangler secret` /
   `.dev.vars` (git-ignored). Never commit them or add them to `wrangler.jsonc`.
 - **Tests** live beside source as `*.test.ts`, use `vitest`, mock all bindings, and use synthetic lyric text.

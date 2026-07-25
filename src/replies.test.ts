@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { isSafeToAnswer, cleanPostText } from "./replies";
-import { lineId } from "./lyrics/corpus";
 
 describe("isSafeToAnswer", () => {
   it("allows ordinary posts", () => {
@@ -19,13 +18,3 @@ describe("cleanPostText", () => {
   });
 });
 
-describe("lineId", () => {
-  it("is stable and deterministic for the same inputs", () => {
-    const a = lineId("Band", "Song", "a synthetic line");
-    const b = lineId("Band", "Song", "a synthetic line");
-    expect(a).toBe(b);
-  });
-  it("differs for different lines", () => {
-    expect(lineId("Band", "Song", "line one")).not.toBe(lineId("Band", "Song", "line two"));
-  });
-});

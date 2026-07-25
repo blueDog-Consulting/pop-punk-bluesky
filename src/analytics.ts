@@ -1,7 +1,17 @@
 import { isDryRun, nowSeconds, type Env } from "./env";
-import { countLyricLines } from "./state";
 
 // Recording and querying of runs, posts, and feedback for the dashboard.
+// This module owns the `posts` and `runs` tables; nothing else should embed their
+// schema in SQL (see DOWNVOTED_LINE_IDS_SQL for the one predicate others need).
+
+/**
+ * The single definition of "this lyric line was panned". Exported as a SQL
+ * fragment so the line source in state.ts can filter in-query, while
+ * `getDownvotedLineIds` serves the Vectorize path that can't express it — one
+ * rule, two required forms, defined together so a new rule can't land in only one.
+ */
+export const DOWNVOTED_LINE_IDS_SQL =
+  `SELECT line_id FROM posts WHERE vote = -1 AND line_id IS NOT NULL`;
 
 export type PostKind = "reply" | "original";
 export type Vote = -1 | 0 | 1;
@@ -171,14 +181,13 @@ export interface Summary {
   downvotes: number;
   avgRerank: number | null;
   lastPostAt: number | null;
-  corpusLines: number;
   runs24h: number;
   failures24h: number;
 }
 
 export async function getSummary(env: Env, now: number): Promise<Summary> {
-  // Three independent reads — issued concurrently rather than in series.
-  const [p, r, corpusLines] = await Promise.all([
+  // Two independent reads — issued concurrently rather than in series.
+  const [p, r] = await Promise.all([
     env.DB.prepare(
       `SELECT
          COUNT(*)                                          AS total,
@@ -197,7 +206,6 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
     )
       .bind(now - 86_400)
       .first<{ n: number; failed: number | null }>(),
-    countLyricLines(env),
   ]);
 
   return {
@@ -209,7 +217,6 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
     downvotes: p?.down ?? 0,
     avgRerank: p?.avg_rerank ?? null,
     lastPostAt: p?.last_at ?? null,
-    corpusLines,
     runs24h: r?.n ?? 0,
     failures24h: r?.failed ?? 0,
   };
@@ -236,6 +243,16 @@ export function parsePostFilter(url: URL): PostFilter {
     vote: isVote(vote) ? vote : undefined,
     search: url.searchParams.get("q") || undefined,
   };
+}
+
+/** Inverse of parsePostFilter — the two together keep param names in one place. */
+export function postFilterToQuery(f: PostFilter): URLSearchParams {
+  const q = new URLSearchParams();
+  if (f.search) q.set("q", f.search);
+  if (f.kind) q.set("kind", f.kind);
+  // Explicit undefined check: vote 0 ("unrated") is a real filter.
+  if (f.vote !== undefined) q.set("vote", String(f.vote));
+  return q;
 }
 
 /** True when any filter is actually applied (note: vote 0 is a real filter). */
@@ -302,11 +319,12 @@ export async function listRuns(env: Env, limit = 20): Promise<RunRow[]> {
  */
 export async function getDownvotedLineIds(env: Env): Promise<Set<string>> {
   try {
-    const res = await env.DB.prepare(
-      `SELECT DISTINCT line_id FROM posts WHERE vote = -1 AND line_id IS NOT NULL`,
-    ).all<{ line_id: string }>();
+    const res = await env.DB.prepare(DOWNVOTED_LINE_IDS_SQL).all<{ line_id: string }>();
     return new Set((res.results ?? []).map((r) => r.line_id));
   } catch {
+    // Best effort: a failure here un-retires downvoted lines for this run rather
+    // than dropping the reply. Logged so a degraded run isn't silent.
+    console.warn("getDownvotedLineIds failed; proceeding without exclusions");
     return new Set();
   }
 }

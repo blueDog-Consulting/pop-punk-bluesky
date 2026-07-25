@@ -109,12 +109,13 @@ async function dashboard(env: Env, url: URL): Promise<Response> {
   const filter = parsePostFilter(url);
   const page = Math.max(1, intParam(url, "page") ?? 1);
 
-  const [summary, posts, runs, resolved, bands] = await Promise.all([
+  const [summary, posts, runs, resolved, bands, corpusLines] = await Promise.all([
     getSummary(env, now),
     listPosts(env, { ...filter, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
     listRuns(env, 20),
     resolveSettings(env),
     bandLeaderboard(env, 10),
+    countLyricLines(env),
   ]);
 
   // Unfiltered, the total is exactly what getSummary already counted — no need
@@ -131,6 +132,7 @@ async function dashboard(env: Env, url: URL): Promise<Response> {
     filter,
     page: { current: page, size: PAGE_SIZE, total },
     now,
+    corpusLines,
     dryRun: isDryRun(env),
     textModel: env.AI_TEXT_MODEL,
   });

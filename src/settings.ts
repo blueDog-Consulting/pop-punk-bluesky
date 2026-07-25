@@ -26,7 +26,8 @@ export const SPEC = {
     envVar: "MATCH_TOP_K",
     fallback: 25,
     min: 1,
-    max: 100,
+    // Vectorize caps topK at 50 when a query returns full metadata, which ours does.
+    max: 50,
     label: "Vectorize recall (topK)",
     hint: "candidates fetched",
   },

@@ -1,6 +1,7 @@
 import {
   bskyUrl,
   isFiltered,
+  postFilterToQuery,
   type PostFilter,
   type PostRow,
   type RunRow,
@@ -58,6 +59,8 @@ export interface DashboardData {
   filter: PostFilter;
   page: Page;
   now: number;
+  /** Corpus size — a property of the lyric store, not of post/run analytics. */
+  corpusLines: number;
   /** Only what the view renders, so the template can't reach for bindings. */
   dryRun: boolean;
   textModel: string;
@@ -100,11 +103,7 @@ function field(key: SettingKey, value: number, modified: boolean): string {
 
 /** Build a /dashboard query string preserving filters while changing the page. */
 export function pageHref(filter: PostFilter, page: number): string {
-  const q = new URLSearchParams();
-  if (filter.search) q.set("q", filter.search);
-  if (filter.kind) q.set("kind", filter.kind);
-  // Explicit undefined check: vote 0 ("unrated") is a real filter.
-  if (filter.vote !== undefined) q.set("vote", String(filter.vote));
+  const q = postFilterToQuery(filter);
   if (page > 1) q.set("page", String(page));
   const s = q.toString();
   return s ? `/dashboard?${s}` : "/dashboard";
@@ -284,7 +283,7 @@ export function renderDashboard(d: DashboardData): string {
 <header>
   <h1>🎸 pop-punk-bluesky</h1>
   <span class="badge ${d.dryRun ? "dry" : "live"}">${d.dryRun ? "DRY RUN" : "LIVE"}</span>
-  <span class="badge">${s.corpusLines.toLocaleString()} lyric lines</span>
+  <span class="badge">${d.corpusLines.toLocaleString()} lyric lines</span>
   <span class="badge">last post ${esc(timeAgo(s.lastPostAt, d.now))}</span>
   <span style="flex:1"></span>
   <span class="sub mono">${esc(d.textModel)}</span>

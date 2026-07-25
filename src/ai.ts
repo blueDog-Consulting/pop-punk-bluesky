@@ -2,25 +2,40 @@ import type { Env } from "./env";
 
 // Thin wrappers around Workers AI. No external LLM key required.
 
-/** Embed a single text into a vector using the configured embedding model. */
-export async function embed(env: Env, text: string): Promise<number[]> {
-  const out = (await env.AI.run(env.AI_EMBED_MODEL as keyof AiModels, {
-    text: [text],
-  })) as { data: number[][] };
-  const vec = out?.data?.[0];
-  if (!vec || vec.length === 0) {
-    throw new Error("embedding model returned no vector");
-  }
-  return vec;
+/**
+ * Options we send to a text-generation model. Declared locally and checked, so a
+ * typo like `repetition_penality` is a compile error — the Gemma 4 workaround
+ * parameters below are load-bearing and must not be silently dropped.
+ */
+interface TextGenOptions {
+  messages: Array<{ role: string; content: string }>;
+  temperature?: number;
+  max_tokens?: number;
+  repetition_penalty?: number;
+  response_format?: { type: "json_schema"; json_schema: unknown };
+}
+
+/**
+ * The one place a model id crosses into Workers AI's per-model overloads.
+ * Model ids are env vars by design (config over code), so the overload can't be
+ * resolved statically; this is the single cast rather than one per call site.
+ */
+function runModel<T>(env: Env, modelId: string, input: object): Promise<T> {
+  return env.AI.run(modelId as keyof AiModels, input as never) as Promise<T>;
 }
 
 /** Embed many texts at once (batched by the caller). */
 export async function embedMany(env: Env, texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const out = (await env.AI.run(env.AI_EMBED_MODEL as keyof AiModels, {
-    text: texts,
-  })) as { data: number[][] };
+  const out = await runModel<{ data?: number[][] }>(env, env.AI_EMBED_MODEL, { text: texts });
   return out?.data ?? [];
+}
+
+/** Embed a single text. Throws if the model returns nothing usable. */
+export async function embed(env: Env, text: string): Promise<number[]> {
+  const [vec] = await embedMany(env, [text]);
+  if (!vec?.length) throw new Error("embedding model returned no vector");
+  return vec;
 }
 
 export interface Candidate {
@@ -53,16 +68,20 @@ export async function rerank(
   const fallback = () =>
     candidates.slice(0, topN).map((c) => ({ ...c, rerankScore: 0 }));
 
-  if (candidates.length === 0) return [];
-  if (candidates.length === 1) return [{ ...candidates[0], rerankScore: 0 }];
+  // 0 or 1 candidates: nothing to rank, skip the inference entirely.
+  if (candidates.length <= 1) return candidates.map((c) => ({ ...c, rerankScore: 0 }));
 
   try {
-    const out = (await env.AI.run(env.AI_RERANK_MODEL as keyof AiModels, {
-      query: postText,
-      // The index in this array is what the response refers back to.
-      contexts: candidates.map((c) => ({ text: c.line })),
-      top_k: Math.min(topN, candidates.length),
-    })) as { response?: Array<{ id?: number; score?: number }> };
+    const out = await runModel<{ response?: Array<{ id?: number; score?: number }> }>(
+      env,
+      env.AI_RERANK_MODEL,
+      {
+        query: postText,
+        // The index in this array is what the response refers back to.
+        contexts: candidates.map((c) => ({ text: c.line })),
+        top_k: Math.min(topN, candidates.length),
+      },
+    );
 
     const ranked: RankedCandidate[] = [];
     for (const r of out?.response ?? []) {
@@ -77,6 +96,7 @@ export async function rerank(
     ranked.sort((a, b) => b.rerankScore - a.rerankScore);
     return ranked.slice(0, topN);
   } catch {
+    console.warn("rerank failed; falling back to vector order");
     return fallback();
   }
 }
@@ -175,7 +195,7 @@ async function requestChoice(
   messages: Array<{ role: string; content: string }>,
   candidateCount: number,
 ): Promise<Choice | null> {
-  const base = {
+  const base: TextGenOptions = {
     messages,
     temperature: 0.4,
     // Headroom for a reasoning trace, but bounded: it also caps the damage if the
@@ -184,22 +204,20 @@ async function requestChoice(
     // Counters the model-level repetition bias that constrained decoding amplifies.
     repetition_penalty: 1.1,
   };
-  const model = env.AI_TEXT_MODEL as keyof AiModels;
-
-  let out: unknown;
-  try {
-    out = await env.AI.run(model, {
-      ...base,
-      response_format: { type: "json_schema", json_schema: choiceSchema(candidateCount) },
-    } as never);
-  } catch {
+  // Preferred shape first, then the same request without the schema. Returning
+  // inside the loop preserves the rule that only a *thrown* error retries.
+  const attempts: TextGenOptions[] = [
+    { ...base, response_format: { type: "json_schema", json_schema: choiceSchema(candidateCount) } },
+    base,
+  ];
+  for (const input of attempts) {
     try {
-      out = await env.AI.run(model, base as never);
+      return readChoice(await runModel<unknown>(env, env.AI_TEXT_MODEL, input));
     } catch {
-      return null; // both attempts failed — caller falls back deterministically
+      // response_format may be unsupported for this model — try the plainer shape.
     }
   }
-  return readChoice(out);
+  return null; // both attempts failed — caller falls back deterministically
 }
 
 /**
@@ -210,11 +228,9 @@ async function requestChoice(
 export function readChoice(out: unknown): Choice | null {
   if (!out || typeof out !== "object") return null;
   const response = (out as { response?: unknown }).response;
-
-  if (typeof response === "string") return parseChoice(response);
-  if (response && typeof response === "object") return coerceChoice(response);
-  if ("choice" in (out as Record<string, unknown>)) return coerceChoice(out);
-  return null;
+  // coerceChoice already rejects anything without a finite `choice`, so the
+  // top-level object is a safe last resort.
+  return typeof response === "string" ? parseChoice(response) : coerceChoice(response ?? out);
 }
 
 /** Read a Choice out of an already-structured object. */

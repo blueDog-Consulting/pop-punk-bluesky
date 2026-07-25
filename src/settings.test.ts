@@ -23,7 +23,7 @@ describe("clamp", () => {
     expect(clamp("rerankTopN", 0)).toBe(1);
     expect(clamp("rerankTopN", "6")).toBe(6);
     expect(clamp("rerankTopN", 4.7)).toBe(4);
-    expect(clamp("matchTopK", 1000)).toBe(100);
+    expect(clamp("matchTopK", 1000)).toBe(50); // Vectorize caps topK at 50
     expect(clamp("snippetMaxChars", 10)).toBe(40);
     expect(clamp("snippetMaxChars", 9999)).toBe(280);
   });
@@ -75,7 +75,7 @@ describe("saveSettings", () => {
     // `bogus` mimics an unexpected field arriving from the dashboard POST body.
     await saveSettings(env, { rerankTopN: "7", bogus: 1, matchTopK: 500 });
     const written = JSON.parse(put.mock.calls[0][1] as string);
-    expect(written).toEqual({ rerankTopN: 7, matchTopK: 100 });
+    expect(written).toEqual({ rerankTopN: 7, matchTopK: 50 });
     expect(written.bogus).toBeUndefined();
   });
 

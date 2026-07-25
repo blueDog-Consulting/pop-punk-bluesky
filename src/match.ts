@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { embed, rerank, pickBestLyric, type Candidate } from "./ai";
+import { POST_MAX_GRAPHEMES } from "./bluesky";
 import type { Settings } from "./settings";
 
 export interface Match {
@@ -75,8 +76,11 @@ export async function matchLyric(
 /**
  * Format a match as a short, attributed snippet.
  *
- * Capped twice: by `maxChars` (the copyright guard rail, tunable) and by Bluesky's
- * hard 300-grapheme post limit minus the attribution. The tighter one wins.
+ * Two caps apply and the tighter wins: `maxChars` (the tunable copyright guard
+ * rail) and whatever the platform limit leaves after the attribution. The
+ * platform number is imported from bluesky.ts rather than hardcoded, and counted
+ * in code points — `.length` would over-count astral characters and emoji.
+ * bluesky.ts asserts the real grapheme limit as a backstop.
  *
  * `maxChars` is required on purpose — a default would silently disable the
  * copyright cap for any caller that forgot it.
@@ -86,7 +90,9 @@ export function formatSnippet(
   maxChars: number,
 ): string {
   const attribution = `\n— ${match.band}, “${match.song}”`;
-  const budget = Math.min(maxChars, 300 - attribution.length);
-  const line = match.line.length > budget ? match.line.slice(0, budget - 1).trimEnd() + "…" : match.line;
+  const budget = Math.min(maxChars, POST_MAX_GRAPHEMES - [...attribution].length);
+  const chars = [...match.line];
+  const line =
+    chars.length > budget ? chars.slice(0, budget - 1).join("").trimEnd() + "…" : match.line;
   return `${line}${attribution}`;
 }

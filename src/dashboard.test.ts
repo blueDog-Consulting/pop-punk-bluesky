@@ -39,7 +39,6 @@ const summary: Summary = {
   downvotes: 1,
   avgRerank: 0.812,
   lastPostAt: 999_000,
-  corpusLines: 12_640,
   runs24h: 5,
   failures24h: 1,
 };
@@ -93,6 +92,7 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     filter: {},
     page: { current: 1, size: 25, total: 1 },
     now: 1_000_000,
+    corpusLines: 12_640,
     dryRun: false,
     textModel: TEXT_MODEL,
     ...over,
@@ -149,7 +149,7 @@ describe("renderDashboard", () => {
     // rerankTopN is 1–20 in SPEC — the input constraints and hint must agree.
     expect(html).toMatch(/id="rerankTopN"[^>]*min="1"[^>]*max="20"/);
     expect(html).toContain("1–20 · lines the LLM picks from");
-    expect(html).toMatch(/id="matchTopK"[^>]*min="1"[^>]*max="100"/);
+    expect(html).toMatch(/id="matchTopK"[^>]*min="1"[^>]*max="50"/);
     expect(html).toContain("40–280 · keep short for copyright");
   });
 

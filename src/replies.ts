@@ -21,13 +21,27 @@ export function isSafeToAnswer(text: string): boolean {
 
 /** Strip a leading @mention of the bot so it doesn't skew the contextual match. */
 export function cleanPostText(text: string, botHandle: string): string {
-  return text.replace(new RegExp(`@${botHandle}\\b`, "gi"), "").replace(/\s+/g, " ").trim();
+  return text.replace(mentionPattern(botHandle), "").replace(/\s+/g, " ").trim();
 }
 
 export interface PollStats {
   scanned: number;
   answered: number;
+  /** Derived: scanned - answered. Not tracked separately. */
   skipped: number;
+}
+
+/** Compiled mention-stripping patterns, cached per bot handle. */
+const mentionPatterns = new Map<string, RegExp>();
+function mentionPattern(botHandle: string): RegExp {
+  let re = mentionPatterns.get(botHandle);
+  if (!re) {
+    re = new RegExp(`@${botHandle}\\b`, "gi");
+    mentionPatterns.set(botHandle, re);
+  }
+  // Shared object: reset lastIndex since it's a /g regex.
+  re.lastIndex = 0;
+  return re;
 }
 
 /**
@@ -36,8 +50,6 @@ export interface PollStats {
  * cron runs never double-reply.
  */
 export async function handleMentions(env: Env): Promise<PollStats> {
-  const stats: PollStats = { scanned: 0, answered: 0, skipped: 0 };
-
   // Settings and the downvote set don't depend on the mention list, so start them
   // first and let them resolve behind the Bluesky round trip. Both are resolved
   // once for the whole batch, not per mention.
@@ -47,21 +59,27 @@ export async function handleMentions(env: Env): Promise<PollStats> {
   const cursor = await getNotifCursor(env);
   const { mentions, cursor: next } = await listMentions(env, cursor);
   const [settings, exclude] = await Promise.all([settingsP, excludeP]);
+  const botHandle = env.BLUESKY_HANDLE.replace(/^@/, "");
 
-  for (const m of mentions) {
-    stats.scanned++;
-    if (await isHandled(env, m.uri)) {
-      stats.skipped++;
-      continue;
-    }
-    const answered = await answerOne(env, m, settings, exclude);
-    if (answered) stats.answered++;
-    else stats.skipped++;
-    await markHandled(env, m.uri);
+  // The dedupe checks are independent of each other — one batch, not N serial reads.
+  const alreadyHandled = await Promise.all(mentions.map((m) => isHandled(env, m.uri)));
+
+  let scanned = 0;
+  let answered = 0;
+  const marks: Array<Promise<void>> = [];
+
+  for (const [i, m] of mentions.entries()) {
+    scanned++;
+    if (alreadyHandled[i]) continue;
+    if (await answerOne(env, m, settings, exclude, botHandle)) answered++;
+    // Nothing later in the loop depends on the mark landing; it is awaited before
+    // the cursor advances, which is what keeps the run idempotent.
+    marks.push(markHandled(env, m.uri));
   }
 
+  await Promise.all(marks);
   if (next) await setNotifCursor(env, next);
-  return stats;
+  return { scanned, answered, skipped: scanned - answered };
 }
 
 async function answerOne(
@@ -69,8 +87,8 @@ async function answerOne(
   m: MentionNotification,
   settings: Settings,
   exclude: Set<string>,
+  botHandle: string,
 ): Promise<boolean> {
-  const botHandle = env.BLUESKY_HANDLE.replace(/^@/, "");
   const text = cleanPostText(m.text, botHandle);
 
   if (!text || !isSafeToAnswer(text)) return false;
