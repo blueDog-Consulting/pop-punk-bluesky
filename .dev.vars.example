@@ -6,3 +6,7 @@ BLUESKY_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
 
 # Shared secret required by the manual HTTP routes (?key=...).
 MANUAL_TRIGGER_KEY="choose-a-long-random-string"
+
+# Cloudflare Configuration
+CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id_here
+CLOUDFLARE_API_TOKEN=your_cloudflare_api_token_here  # Ensure this token has the necessary permissions for Workers and KV
