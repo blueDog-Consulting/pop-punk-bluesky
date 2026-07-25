@@ -22,6 +22,13 @@ export const POST_MAX_GRAPHEMES = 300;
 export type StrongRef = ComAtprotoRepoStrongRef.Main;
 export type ReplyRef = AppBskyFeedPost.ReplyRef;
 
+/** Secrets that must exist before we can authenticate at all. */
+export const REQUIRED_SECRETS = ["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"] as const;
+
+/** Names of the required secrets that are absent from `env`. */
+export const missingSecrets = (env: Partial<Env>): string[] =>
+  REQUIRED_SECRETS.filter((k) => !env[k]);
+
 /**
  * One authenticated agent per Worker invocation.
  *
@@ -68,6 +75,17 @@ async function createAgent(env: Env): Promise<AtpAgent> {
       // Cached tokens no longer valid — drop and log in fresh below.
       await clearSession(env);
     }
+  }
+
+  // Check before calling login: the SDK reports a missing handle as
+  // `Input must have the property "identifier"`, which names an AT Protocol
+  // field rather than the Worker secret that is actually absent.
+  const missing = missingSecrets(env);
+  if (missing.length > 0) {
+    throw new Error(
+      `missing Worker secret${missing.length > 1 ? "s" : ""}: ${missing.join(", ")} — ` +
+        `set with: ./scripts/cf.sh secrets`,
+    );
   }
 
   await agent.login({
