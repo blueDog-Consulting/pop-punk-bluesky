@@ -56,20 +56,27 @@ resolve_secret() {
   fi
 }
 
-# Precedence: already-exported env vars > profile file > error.
+# Precedence: already-exported env vars > .dev.vars[.profile] > error.
+#
+# Credentials share `.dev.vars` with the Worker secrets so there's one file to
+# fill in. Only the CLOUDFLARE_* and MANUAL_TRIGGER_KEY values are used here.
 load_credentials() {
   if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
     local file
     if [[ -n "$PROFILE" ]]; then
-      file=".cloudflare/${PROFILE}.env"
-      [[ -f "$file" ]] || die "no profile at $file — copy .cloudflare/example.env and fill it in"
+      file=".dev.vars.${PROFILE}"
+      [[ -f "$file" ]] || die "no profile at $file — copy .dev.vars.example and fill it in"
     else
-      file=".cloudflare/default.env"
+      file=".dev.vars"
       if [[ ! -f "$file" ]]; then
+        # `|| true` matters: with `set -o pipefail`, a grep that filters everything
+        # out exits 1 and would kill the script before die() could report anything.
+        local found
+        found="$(ls .dev.vars.* 2>/dev/null | grep -v '\.example$' | sed 's/^\.dev\.vars\.//' | tr '\n' ' ' || true)"
         die "no credentials.
   Either export CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID,
-  or create $file (see .cloudflare/example.env), or pass -p <profile>.
-  Available profiles:$(ls .cloudflare/*.env 2>/dev/null | sed 's#.cloudflare/##;s#.env##' | grep -v '^example$' | tr '\n' ' ' | sed 's/^/ /' || echo ' none')"
+  or create $file:  cp .dev.vars.example .dev.vars
+  Available profiles: ${found:-none}"
       fi
     fi
     # shellcheck disable=SC1090
@@ -261,7 +268,7 @@ cmd_seed() {
   [[ -n "$host" ]] || die "could not determine the deployed URL — pass it as: $0 seed https://your-worker.workers.dev"
   [[ $# -gt 0 ]] && host="$1"
   key="${MANUAL_TRIGGER_KEY:-}"
-  [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set (add it to your profile file) to call the guarded routes"
+  [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
   info "building corpus"; curl -fsS "$host/run/build-corpus?key=$key" | head -20
   info "embedding";       curl -fsS "$host/run/embed?key=$key" | head -20
   ok "seeded — check $host/dashboard?key=…"
@@ -289,16 +296,16 @@ ${B}Commands${RST}
   help        This message
 
 ${B}Flags${RST}
-  -p PROFILE  Use .cloudflare/PROFILE.env  (or set CF_PROFILE)
+  -p PROFILE  Use .dev.vars.PROFILE  (or set CF_PROFILE)
   -y          Skip confirmation prompts
 
 ${B}Credentials${RST}
   Precedence: exported CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID,
-  then .cloudflare/<profile>.env, then .cloudflare/default.env.
+  then .dev.vars.<profile>, then .dev.vars.
   Values may be 1Password references (op://vault/item/field).
 
 ${B}First run${RST}
-  cp .cloudflare/example.env .cloudflare/default.env   # then edit
+  cp .dev.vars.example .dev.vars   # then edit
   ./scripts/cf.sh whoami
   ./scripts/cf.sh provision
   ./scripts/cf.sh schema
