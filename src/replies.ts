@@ -72,7 +72,10 @@ export async function handleMentions(env: Env): Promise<PollStats> {
   }
 
   await Promise.all(marks);
-  if (next) await setNotifCursor(env, next);
+  // Only when it actually moved. Bluesky returns a cursor on every call, so writing
+  // unconditionally spent a KV write on every poll however quiet — the cost that
+  // scales with cron frequency rather than with how much there is to do.
+  if (next && next !== cursor) await setNotifCursor(env, next);
   return { scanned, answered };
 }
 

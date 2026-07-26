@@ -251,6 +251,43 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   `.dev.vars` (git-ignored). Never commit them or add them to `wrangler.jsonc`.
 - **Tests** live beside source as `*.test.ts`, use `vitest`, mock all bindings, and use synthetic lyric text.
 
+## Poll frequency and what it costs
+
+Changing `triggers.crons` for the poll is cheap, but only because idle polls were made
+cheap on purpose — keep them that way.
+
+**AI cost does not scale with frequency.** Polling more often doesn't create more
+replies; the same mentions get answered sooner. Neurons track mention volume, so the
+marginal cost of a tighter schedule is entirely the fixed per-poll overhead.
+
+**One idle poll costs:** 3 KV reads (settings, cursor, session), **0 KV writes**,
+2 D1 rows written (`startRun`/`finishRun`), 1 Workers request, 1 Bluesky
+`listNotifications`, and **0 Neurons**.
+
+Those 0 writes are load-bearing and easy to regress. Two writes used to happen on
+every poll however quiet:
+- `persistSession` fires on *resume*, not just rotation, so the session was rewritten
+  every time. `createAgent` now compares against what KV already holds.
+- Bluesky returns a cursor on every call, so `setNotifCursor` wrote every poll.
+  `handleMentions` now writes only when it actually moved.
+
+Both are pinned by tests in `replies.test.ts`. If you add per-poll state, ask whether
+it needs writing when nothing changed — the Workers **Free** plan caps KV at
+**1,000 writes/day**, and at a 2-minute cron that is 720 polls, so even one stray
+write per poll consumes 72% of the daily budget on an idle bot.
+
+The failure mode if that cap is hit is genuinely bad, which is why this is worth
+care: `markHandled` throws, so mentions already replied to are never marked, the
+cursor never advances, and the next poll **replies to them again** — publicly.
+
+Rough headroom per cadence (idle, with the writes removed):
+
+| Cron | Polls/day | D1 rows written/day | Free-plan headroom | Paid cost |
+| --- | --- | --- | --- | --- |
+| `*/10` | 144 | 288 | 0.3% of 100k | $0 |
+| `*/5` | 288 | 576 | 0.6% | $0 |
+| `*/2` | 720 | 1,440 | 1.4% | $0 |
+
 ## Known trade-offs, deliberately left alone
 
 Flagged so they read as decisions rather than oversights. Each is a behaviour change, so none should be

@@ -50,23 +50,32 @@ function getAgent(env: Env): Promise<AtpAgent> {
 }
 
 async function createAgent(env: Env): Promise<AtpAgent> {
+  const cached = await loadSession(env);
+  // What KV already holds, so an unchanged session isn't rewritten. The SDK fires
+  // persistSession on resume as well as on rotation, so writing unconditionally
+  // cost one KV write on *every* poll — pure overhead that scales with how often
+  // the cron runs, and the tighter the schedule the more it matters.
+  let stored = cached;
+
   const agent = new AtpAgent({
     service: SERVICE,
     // Sole writer of the cached session: the SDK fires this on login, on resume,
     // and on every token rotation, so no call site needs to save explicitly.
     persistSession: (_evt, sess) => {
-      if (sess) {
-        void saveSession(env, {
-          accessJwt: sess.accessJwt,
-          refreshJwt: sess.refreshJwt,
-          did: sess.did,
-          handle: sess.handle,
-        });
+      if (!sess) return;
+      if (stored?.accessJwt === sess.accessJwt && stored?.refreshJwt === sess.refreshJwt) {
+        return; // resumed with the same tokens — nothing to persist
       }
+      stored = {
+        accessJwt: sess.accessJwt,
+        refreshJwt: sess.refreshJwt,
+        did: sess.did,
+        handle: sess.handle,
+      };
+      void saveSession(env, stored);
     },
   });
 
-  const cached = await loadSession(env);
   if (cached) {
     try {
       await agent.resumeSession({ ...cached, active: true });
