@@ -105,11 +105,11 @@ pathology, slightly cheaper).
 | `src/replies.ts` | `handleMentions`, `replyToPost` (shared by poller + manual route), safety filter |
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
-| `src/lyrics/corpus.ts` | `buildCorpus`, `embedPending`, `lineId` |
+| `src/lyrics/corpus.ts` | `buildCorpus`, `backfillPositions`, `embedPending`, `lineId` |
 | `migrations/*.sql` | Schema changes for deployed databases; tracked in a ledger (see its README) |
 | `src/state.ts` | KV session/cursor/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
-| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed) |
+| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / backfill) |
 
 ## Commands
 
@@ -153,8 +153,12 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   harvested before positions existed produces a single-line quote no matter how `PASSAGE_MAX_LINES` is set,
   and the output looks identical to a passage that legitimately had no room. The dashboard shows a
   `% passage-ready` badge for exactly this reason — diagnose "why is it still one line?" there before
-  touching `buildPassage`. The fix is always `cf.sh seed --force`, and MusicBrainz track selection is not
-  stable between runs, so it can take more than one pass.
+  touching `buildPassage`. The fix is `cf.sh backfill`, **not** `seed --force`: seeding picks tracks from
+  MusicBrainz, whose result set isn't stable between runs, so it re-fetches an arbitrary subset and may
+  never revisit the song you care about. `backfillPositions` asks D1 which songs still have position-less
+  lines and re-fetches exactly those, so it converges. It deletes lines the source no longer returns — but
+  only when the fetch succeeded, since treating a transient API failure as "these lines are gone" would
+  delete a whole song.
 - **A gap in `pos` means "not adjacent", and must never be bridged.** `extractLines` advances `pos` for
   every sung line but drops some of them (repeats, over-long ones), so stored positions have holes.
   `buildPassage` stops at the first missing position. Bridging a hole would stitch two distant lines into a

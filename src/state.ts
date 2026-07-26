@@ -160,6 +160,57 @@ export async function getUnembeddedLines(env: Env, limit: number): Promise<Lyric
   return res.results ?? [];
 }
 
+export interface UnpositionedSong {
+  song_id: number;
+  band_name: string;
+  song_title: string;
+}
+
+/**
+ * Songs that still have lines with no known position.
+ *
+ * Re-seeding can't reliably reach these: track titles come from MusicBrainz, whose
+ * result set isn't stable between runs, so a plain `seed --force` re-fetches an
+ * arbitrary subset and may never revisit the song you care about. These rows name
+ * the exact (band, title) pairs to ask for, so the backfill converges.
+ */
+export async function getUnpositionedSongs(
+  env: Env,
+  limit: number,
+): Promise<UnpositionedSong[]> {
+  const res = await env.DB.prepare(
+    `SELECT song_id, band_name, song_title
+       FROM lyric_lines WHERE pos IS NULL
+      GROUP BY song_id ORDER BY song_id LIMIT ?`,
+  )
+    .bind(limit)
+    .all<UnpositionedSong>();
+  return res.results ?? [];
+}
+
+export async function countUnpositionedSongs(env: Env): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT song_id) AS n FROM lyric_lines WHERE pos IS NULL`,
+  ).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/**
+ * Drop a song's remaining position-less lines after a successful re-fetch.
+ *
+ * If the song came back and a line didn't, that line is no longer in the source we
+ * cite — it can still be matched from Vectorize but can never be contextualised, so
+ * it would be retried forever and the backfill would never finish. Callers MUST
+ * only invoke this when the re-fetch actually returned lines; on a transient API
+ * failure it would delete the whole song.
+ */
+export async function dropUnpositionedLines(env: Env, songId: number): Promise<number> {
+  const res = await env.DB.prepare(`DELETE FROM lyric_lines WHERE song_id = ? AND pos IS NULL`)
+    .bind(songId)
+    .run();
+  return res.meta?.changes ?? 0;
+}
+
 export interface PassageContext {
   /** Position of the matched line itself, or null if this row predates ordering. */
   matchPos: number | null;

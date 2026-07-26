@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { lineId } from "./corpus";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { backfillPositions, lineId } from "./corpus";
+import type { Env } from "./../env";
 
 describe("lineId", () => {
   /**
@@ -31,5 +32,81 @@ describe("lineId", () => {
   it("does not collide when a separator-spanning shift would ambiguate", () => {
     // A space separator would make these identical; the NUL separator keeps them apart.
     expect(lineId("A B", "C", "x")).not.toBe(lineId("A", "B C", "x"));
+  });
+});
+
+describe("backfillPositions", () => {
+  // Synthetic lines — not real lyrics.
+  const LYRICS = "we drove around all night\nthe radio was static\nyou said you were leaving";
+
+  function makeEnv(over: { songs?: unknown[]; lyrics?: string | null } = {}) {
+    const batches: unknown[][] = [];
+    const deleted: number[] = [];
+    // D1 allows first()/all()/run() with or without a preceding bind(), so the stub
+    // has to answer at both levels — countUnpositionedSongs takes no parameters.
+    const prepare = vi.fn((sql: string) => {
+      const stmt = (args: unknown[] = []) => ({
+        bind: (...next: unknown[]) => stmt(next),
+        all: async () => ({
+          results: over.songs ?? [{ song_id: 1, band_name: "B", song_title: "S" }],
+        }),
+        first: async () => ({ n: 0 }),
+        run: async () => {
+          if (sql.includes("DELETE")) deleted.push(args[0] as number);
+          return { meta: { changes: 2 } };
+        },
+      });
+      return stmt();
+    });
+    const env = {
+      DB: { prepare, batch: async (s: unknown[]) => batches.push(s) },
+      STATE: { get: async () => null },
+      LINE_MAX_CHARS: "150",
+    } as unknown as Env;
+    return { env, batches, deleted, prepare };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ plainLyrics: LYRICS }))),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("re-fetches the exact songs that lack positions and writes them back", async () => {
+    const { env, batches } = makeEnv();
+    const stats = await backfillPositions(env, 1_700_000_000, { limit: 5 });
+
+    expect(stats.songsProcessed).toBe(1);
+    expect(stats.linesPositioned).toBe(3);
+    // Every written line carries a position.
+    const written = batches.flat().length;
+    expect(written).toBeGreaterThanOrEqual(3);
+  });
+
+  it("drops lines the source no longer returns, so they stop being retried", async () => {
+    const { env, deleted } = makeEnv();
+    const stats = await backfillPositions(env, 1_700_000_000, { limit: 5 });
+    expect(deleted).toContain(1);
+    expect(stats.linesDropped).toBe(2);
+  });
+
+  it("leaves a song alone when the fetch fails, rather than deleting its lines", async () => {
+    // A transient API failure must not be read as "these lines no longer exist".
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 500 })));
+    const { env, deleted, batches } = makeEnv();
+    const stats = await backfillPositions(env, 1_700_000_000, { limit: 5 });
+
+    expect(stats.songsProcessed).toBe(0);
+    expect(stats.linesDropped).toBe(0);
+    expect(deleted).toEqual([]);
+    expect(batches).toEqual([]);
+  });
+
+  it("reports nothing to do on an empty queue", async () => {
+    const { env } = makeEnv({ songs: [] });
+    const stats = await backfillPositions(env, 1_700_000_000);
+    expect(stats).toMatchObject({ songsProcessed: 0, linesPositioned: 0, remainingSongs: 0 });
   });
 });

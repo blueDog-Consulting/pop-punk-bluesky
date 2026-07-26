@@ -1,7 +1,7 @@
 import { botHandle, isDryRun, nowSeconds, type Env } from "./env";
 import { handleMentions, replyToPost } from "./replies";
 import { publishOriginal } from "./originalPost";
-import { buildCorpus, embedPending } from "./lyrics/corpus";
+import { backfillPositions, buildCorpus, embedPending } from "./lyrics/corpus";
 import { countLyricLines } from "./state";
 import { bskyUrl, resolvePostTarget } from "./bluesky";
 import { loadSettings } from "./settings";
@@ -57,6 +57,10 @@ const ACTIONS = {
       }),
   },
   embed: { run: async (env) => ({ embedded: await embedPending(env) }) },
+  // Repairs lines harvested before positions existed; re-run while remainingSongs > 0.
+  "backfill-positions": {
+    run: (env, url) => backfillPositions(env, nowSeconds(), { limit: intParam(url, "limit") }),
+  },
 } as const satisfies Record<string, Action>;
 
 type ActionName = keyof typeof ACTIONS;

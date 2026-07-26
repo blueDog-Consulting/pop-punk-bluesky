@@ -364,6 +364,18 @@ cmd_deploy() {
   ok "deployed"
 }
 
+# An explicit URL always wins; sniffing the deployed hostname is a convenience, so
+# a failure to sniff must never override an argument the caller gave.
+resolve_host() {
+  local host="${1:-}"
+  if [[ -z "$host" ]]; then
+    host="$(wr deployments list 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1 || true)"
+    [[ -n "$host" ]] || die "could not determine the deployed URL.
+  Pass it explicitly, e.g.:  $0 seed https://your-worker.workers.dev"
+  fi
+  printf '%s' "${host%/}"
+}
+
 # seed [--force] [URL] [maxBands] [tracksPerBand]
 #
 # An explicit URL wins; auto-detection is only a convenience, so a failure to
@@ -374,12 +386,7 @@ cmd_seed() {
   if [[ "${1:-}" == "--force" ]]; then force=1; shift; fi
   local host="${1:-}" bands="${2:-}" tracks="${3:-}" key qs
 
-  if [[ -z "$host" ]]; then
-    host="$(wr deployments list 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1 || true)"
-    [[ -n "$host" ]] || die "could not determine the deployed URL.
-  Pass it explicitly:  $0 seed https://your-worker.workers.dev"
-  fi
-  host="${host%/}"
+  host="$(resolve_host "$host")"
 
   key="${MANUAL_TRIGGER_KEY:-}"
   [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
@@ -430,6 +437,38 @@ call_route() {
   esac
 }
 
+# backfill [URL] [songsPerBatch]
+#
+# Repairs lines harvested before positions existed, which can only ever be quoted
+# one at a time. Loops because each call is bounded to fit one Worker invocation.
+#
+# Stops when nothing is left OR when a pass makes no progress: a song whose lyrics
+# API no longer answers would otherwise spin forever.
+cmd_backfill() {
+  banner
+  local host="${1:-}" batch="${2:-25}" key prev="" out remaining pass=0
+  host="$(resolve_host "$host")"
+  key="${MANUAL_TRIGGER_KEY:-}"
+  [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
+
+  while :; do
+    pass=$((pass + 1))
+    out="$(call_route "$host/run/backfill-positions?key=$key&limit=$batch" "backfill-positions")"
+    remaining="$(printf '%s' "$out" | jq_get '.result.remainingSongs' || echo "")"
+    [[ -n "$remaining" ]] || die "could not read remainingSongs from the response"
+
+    info "pass $pass — $remaining song(s) still without positions"
+    [[ "$remaining" == "0" ]] && { ok "backfill complete"; return 0; }
+
+    if [[ "$remaining" == "$prev" ]]; then
+      warn "no progress this pass — $remaining song(s) could not be re-fetched."
+      warn "Their lyrics source no longer answers; they stay single-line. Stopping."
+      return 0
+    fi
+    prev="$remaining"
+  done
+}
+
 cmd_tail() { banner; wr tail "$@"; }
 
 cmd_run() { banner; wr "$@"; }
@@ -450,6 +489,9 @@ ${B}Commands${RST}
   seed [--force] [URL] [maxBands] [tracksPerBand]
               Build the corpus and embed it. Start small: seed <url> 3 3
               --force re-fetches cached songs (needed after an extraction change)
+  backfill [URL] [songsPerBatch]
+              Give positions to lines that predate them, so they can be quoted as
+              passages. Loops until done. Check % passage-ready on the dashboard.
   tail        Stream live logs
   run ...     Any other wrangler command, with this account pinned
   help        This message

@@ -7,6 +7,9 @@ import {
   lyricLineInsert,
   getUnembeddedLines,
   getFreshFetchKeys,
+  getUnpositionedSongs,
+  countUnpositionedSongs,
+  dropUnpositionedLines,
   markLinesEmbedded,
 } from "./../state";
 import { fetchLines, getJson, FETCH_TTL_SECONDS } from "./fetch";
@@ -139,6 +142,84 @@ export async function buildCorpus(
   }
 
   return { bandsProcessed: selected.length, songsFetched, linesInserted };
+}
+
+export interface BackfillStats {
+  songsProcessed: number;
+  linesPositioned: number;
+  /** Lines the source no longer returns, removed so they stop being retried. */
+  linesDropped: number;
+  /** Songs still awaiting positions after this batch — 0 means done. */
+  remainingSongs: number;
+}
+
+/**
+ * Give positions to lines harvested before `pos` existed.
+ *
+ * Targeted rather than a blind re-seed: it asks D1 which songs still have
+ * position-less lines and re-fetches exactly those. A `seed --force` cannot do this
+ * reliably, because track titles come from MusicBrainz and its result set is not
+ * stable between runs, so it re-fetches an arbitrary subset each time and may never
+ * revisit a given song. This converges.
+ *
+ * Bounded by `limit` songs per call so it fits one invocation; `remainingSongs`
+ * tells the caller whether to go again. Lines the source no longer returns are
+ * dropped, but only when the fetch actually succeeded — otherwise a transient API
+ * failure would delete a whole song.
+ */
+export async function backfillPositions(
+  env: Env,
+  now: number,
+  opts: { limit?: number } = {},
+): Promise<BackfillStats> {
+  const limit = opts.limit ?? 25;
+  const [{ lineMaxChars }, songs] = await Promise.all([
+    loadSettings(env),
+    getUnpositionedSongs(env, limit),
+  ]);
+
+  let songsProcessed = 0;
+  let linesPositioned = 0;
+  let linesDropped = 0;
+
+  for (const song of songs) {
+    // force: the whole point is to re-read a song the cache says we already have.
+    const result = await fetchLines(
+      env,
+      song.band_name,
+      song.song_title,
+      now,
+      lineMaxChars,
+      new Set(),
+      true,
+    );
+    if (!result || result.lines.length === 0) continue; // leave it for another run
+
+    await env.DB.batch([
+      ...result.stamps,
+      ...result.lines.map((l) =>
+        lyricLineInsert(env, {
+          id: lineId(song.band_name, song.song_title, l.line),
+          song_id: song.song_id,
+          band_name: song.band_name,
+          song_title: song.song_title,
+          line: l.line,
+          pos: l.pos,
+          candidate: l.candidate,
+        }),
+      ),
+    ]);
+    linesPositioned += result.lines.length;
+    linesDropped += await dropUnpositionedLines(env, song.song_id);
+    songsProcessed++;
+  }
+
+  return {
+    songsProcessed,
+    linesPositioned,
+    linesDropped,
+    remainingSongs: await countUnpositionedSongs(env),
+  };
 }
 
 /**

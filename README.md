@@ -214,9 +214,17 @@ it reads e.g. `62% passage-ready`, meaning that share of the corpus still has no
 stored position and can only ever be quoted one line at a time. `/health` reports
 the same as `corpus.positioned` / `corpus.lines`.
 
-Track selection comes from MusicBrainz and is not stable between runs, so one
-`seed --force` may not revisit every song the first seed found. Re-run it, or widen
-it (`seed --force <url> "" 16`), until the badge stops moving.
+If it is short of 100%, don't re-seed — `seed --force` picks its tracks from
+MusicBrainz, whose results aren't stable between runs, so it re-fetches an arbitrary
+subset and may never revisit the songs that need it. Use the targeted repair, which
+asks D1 exactly which songs still lack positions:
+
+```bash
+./scripts/cf.sh backfill
+```
+
+It loops until nothing is left, and stops early if a pass makes no progress (a song
+whose lyrics source no longer answers stays single-line rather than looping forever).
 
 The bot starts in **`DRY_RUN` mode** (composes and logs posts without sending).
 Watch a full cron cycle with `./scripts/cf.sh tail`, then flip it live by setting
@@ -238,6 +246,7 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed` | Embed pending lines into Vectorize |
 | `GET /run/refresh` | Corpus refresh + embed, as the weekly cron runs it |
+| `GET /run/backfill-positions[&limit=]` | Give positions to lines that predate them |
 | `GET /run/poll` | Poll notifications and reply to mentions |
 | `GET /run/post` | Publish one original post |
 | `POST /api/vote` | `{ id, vote: -1 \| 0 \| 1 }` |
