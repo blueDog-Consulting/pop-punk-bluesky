@@ -49,6 +49,14 @@ describe("idle-poll cost", () => {
             run: async () => ({}),
           }),
         },
+        // One vector hit -> a single candidate, so the pick short-circuits and the
+        // reply path runs end to end without needing the rerank/LLM stubs.
+        AI: { run: async () => ({ data: [[0.1]] }) },
+        LYRICS_INDEX: {
+          query: async () => ({
+            matches: [{ id: "L1", score: 0.9, metadata: { line: "a line", band: "B", song: "S" } }],
+          }),
+        },
         BLUESKY_HANDLE: "bot.bsky.social",
         MATCH_TOP_K: "25",
         RERANK_TOP_N: "4",

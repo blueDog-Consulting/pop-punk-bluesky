@@ -293,7 +293,11 @@ npm run cf -- migrate # apply pending schema migrations only
 
 Tune in `wrangler.jsonc` without code changes:
 
-- **`triggers.crons`** — poll interval, post time, corpus-refresh schedule.
+- **`triggers.crons`** — poll interval, post time, corpus-refresh schedule. Idle polls
+  cost almost nothing (no KV writes, no AI), so the limit isn't resources: cron runs
+  are not serialized, and a poll that outlives its interval races a second one onto
+  the same mentions. Keep the interval longer than a busy poll takes — `*/5` is a
+  comfortable floor, every minute is not.
 - **`DRY_RUN`** — `"true"` (default) logs instead of posting.
 - **`AI_TEXT_MODEL` / `AI_EMBED_MODEL` / `AI_RERANK_MODEL`** — Workers AI model ids (keep embed dims in sync
   with the Vectorize index — currently 1024).
