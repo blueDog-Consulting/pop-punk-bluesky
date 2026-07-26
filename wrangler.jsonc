@@ -17,7 +17,7 @@
   // Scheduled flows. Routed by event.cron in src/index.ts.
   "triggers": {
     "crons": [
-      "*/10 * * * *",   // notification poll: reply to new @mentions
+      "*/2 * * * *",   // notification poll: reply to new @mentions
       "0 15 * * *",     // daily original post (15:00 UTC)
       "0 4 * * 1"       // weekly corpus refresh (Mondays 04:00 UTC)
     ]
