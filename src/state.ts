@@ -150,6 +150,17 @@ export function lyricLineInsert(
  */
 export const CANDIDATE_LINE_SQL = `candidate = 1`;
 
+/**
+ * "This line doesn't know where it sits in the song", so it can never be grown
+ * into a passage. Shared for the same reason as the two predicates above, and one
+ * sharper: `getUnpositionedSongs` selects on it and `dropUnpositionedLines`
+ * deletes on it, so a divergence between those two removes rows the backfill never
+ * meant to touch. `countUnpositionedSongs` (the backfill's convergence signal) and
+ * `countLyricLines` (the dashboard's passage-ready badge) are complements of this
+ * one rule and must stay so.
+ */
+export const UNPOSITIONED_LINE_SQL = `pos IS NULL`;
+
 /** Lines awaiting a vector. Context-only lines are never embedded or matched. */
 export async function getUnembeddedLines(env: Env, limit: number): Promise<LyricLineRow[]> {
   const res = await env.DB.prepare(
@@ -180,7 +191,7 @@ export async function getUnpositionedSongs(
 ): Promise<UnpositionedSong[]> {
   const res = await env.DB.prepare(
     `SELECT song_id, band_name, song_title
-       FROM lyric_lines WHERE pos IS NULL
+       FROM lyric_lines WHERE ${UNPOSITIONED_LINE_SQL}
       GROUP BY song_id ORDER BY song_id LIMIT ?`,
   )
     .bind(limit)
@@ -190,25 +201,43 @@ export async function getUnpositionedSongs(
 
 export async function countUnpositionedSongs(env: Env): Promise<number> {
   const row = await env.DB.prepare(
-    `SELECT COUNT(DISTINCT song_id) AS n FROM lyric_lines WHERE pos IS NULL`,
+    `SELECT COUNT(DISTINCT song_id) AS n FROM lyric_lines WHERE ${UNPOSITIONED_LINE_SQL}`,
   ).first<{ n: number }>();
   return row?.n ?? 0;
 }
 
 /**
- * Drop a song's remaining position-less lines after a successful re-fetch.
+ * Statement dropping a song's lines that the source no longer returns.
  *
- * If the song came back and a line didn't, that line is no longer in the source we
- * cite — it can still be matched from Vectorize but can never be contextualised, so
- * it would be retried forever and the backfill would never finish. Callers MUST
- * only invoke this when the re-fetch actually returned lines; on a transient API
- * failure it would delete the whole song.
+ * A line the re-fetch didn't produce can still be matched from Vectorize but can
+ * never be given a position, so it would be retried forever and the backfill would
+ * never converge.
+ *
+ * The signature carries its own safety rather than delegating it to a caller: it
+ * takes the ids that came back and deletes by exclusion, and it throws on an empty
+ * list. A previous version took only `songId` and relied on a doc comment saying
+ * "callers MUST only invoke this when the re-fetch returned lines" — under which a
+ * transient API failure deletes an entire song. That guard is now unconstructible
+ * to get wrong.
+ *
+ * Returned as a statement so it joins the same `batch()` as the inserts: "still
+ * position-less" is only true once those have landed.
  */
-export async function dropUnpositionedLines(env: Env, songId: number): Promise<number> {
-  const res = await env.DB.prepare(`DELETE FROM lyric_lines WHERE song_id = ? AND pos IS NULL`)
-    .bind(songId)
-    .run();
-  return res.meta?.changes ?? 0;
+export function dropUnpositionedLines(
+  env: Env,
+  songId: number,
+  keepIds: string[],
+): D1PreparedStatement {
+  if (keepIds.length === 0) {
+    throw new Error("dropUnpositionedLines: refusing to delete a whole song's lines");
+  }
+  return env.DB
+    .prepare(
+      `DELETE FROM lyric_lines
+        WHERE song_id = ? AND ${UNPOSITIONED_LINE_SQL}
+          AND id NOT IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(songId, JSON.stringify(keepIds));
 }
 
 export interface PassageContext {
@@ -306,7 +335,7 @@ export interface CorpusSize {
    * How many of those know their position in the song. A line without one can
    * only ever be quoted alone, so this is the share of the corpus that can
    * actually produce a passage. Rows harvested before positions existed sit at 0
-   * until a `seed --force` re-fetches their song.
+   * until `cf.sh backfill` re-fetches their song.
    */
   positioned: number;
 }
@@ -339,7 +368,7 @@ export async function getFreshFetchKeys(
   return new Set((res.results ?? []).map((r) => r.cache_key));
 }
 
-export const FETCH_CACHE_UPSERT_SQL = `INSERT INTO fetch_cache (cache_key, status, fetched_at)
+const FETCH_CACHE_UPSERT_SQL = `INSERT INTO fetch_cache (cache_key, status, fetched_at)
      VALUES (?, ?, ?)
      ON CONFLICT(cache_key) DO UPDATE SET status = excluded.status, fetched_at = excluded.fetched_at`;
 

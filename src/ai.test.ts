@@ -9,6 +9,10 @@ import {
 } from "./ai";
 import type { Env } from "./env";
 
+/** One AI env stub for the file: every case here varies only what `run` returns. */
+const makeAiEnv = (run: unknown) =>
+  ({ AI: { run }, AI_TEXT_MODEL: "text-model" }) as unknown as Env;
+
 describe("parseChoice", () => {
   it("parses clean JSON", () => {
     expect(parseChoice('{"choice": 3, "reason": "matches the mood"}')).toEqual({
@@ -97,8 +101,8 @@ describe("pickBestLyric", () => {
     { id: "b", line: "line two", band: "B2", song: "S2" },
     { id: "c", line: "line three", band: "B3", song: "S3" },
   ];
-  const envWith = (run: unknown) =>
-    ({ AI: { run }, AI_TEXT_MODEL: "text-model" }) as unknown as Env;
+
+  const envWith = makeAiEnv;
 
   it("requests structured output with the choice schema", async () => {
     const run = vi.fn().mockResolvedValue({ response: { choice: 2, reason: "fits" } });
@@ -203,8 +207,8 @@ describe("pick labelling: a real pick is never reported as a fallback", () => {
     { id: "b", line: "line two", band: "B", song: "S" },
     { id: "c", line: "line three", band: "B", song: "S" },
   ];
-  const envWith = (response: unknown) =>
-    ({ AI: { run: async () => response }, AI_TEXT_MODEL: "m" }) as unknown as Env;
+  /** The file-level stub takes a `run`; these cases only vary its return value. */
+  const envWith = (response: unknown) => makeAiEnv(async () => response);
 
   it("reports a schema-shaped answer as a pick, not a fallback", async () => {
     // choiceSchema deliberately has no `reason` field, so an answer that obeys it
@@ -273,5 +277,18 @@ describe("parseChoice brace handling", () => {
 
   it("returns null for an unbalanced fragment", () => {
     expect(parseChoice('{"choice": 2, "reason": "cut off')).toBeNull();
+  });
+});
+
+describe("readChoice wrapper tolerance", () => {
+  it("finds the choice inside a wrapper, structured or stringified alike", () => {
+    // The two differ only in transport, so they must not differ in what parses.
+    const wrapped = { result: { choice: 2, reason: "ok" } };
+    expect(readChoice({ response: wrapped })).toEqual({ choice: 2, reason: "ok" });
+    expect(readChoice({ response: JSON.stringify(wrapped) })).toEqual({ choice: 2, reason: "ok" });
+  });
+
+  it("still rejects an object with no choice anywhere in it", () => {
+    expect(readChoice({ response: { note: "no answer" } })).toBeNull();
   });
 });

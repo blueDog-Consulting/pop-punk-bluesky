@@ -20,8 +20,13 @@ export async function publishOriginal(env: Env, candidates = 16): Promise<string
   ]);
   if (rows.length === 0) return null; // empty corpus, or everything excluded
 
-  for (const row of rows) {
-    if (await wasRecentlyPosted(env, row.id)) continue;
+  // Batched, matching handleMentions' isHandled prefetch and matchLyric's
+  // recent-use filter — serially this was up to 16 blocking KV reads before the
+  // first send.
+  const recent = await Promise.all(rows.map((r) => wasRecentlyPosted(env, r.id)));
+
+  for (const [i, row] of rows.entries()) {
+    if (recent[i]) continue;
 
     // Originals quote a passage too — same compose step as a reply, so the two
     // paths can't drift.
@@ -31,17 +36,18 @@ export async function publishOriginal(env: Env, candidates = 16): Promise<string
       settings,
     );
     const ref = await post(env, snippet);
-    await markRecentlyPosted(env, row.id);
-
-    await recordPost(env, {
-      uri: ref?.uri,
-      cid: ref?.cid,
-      kind: "original",
-      text: snippet,
-      lineId: row.id,
-      bandName: row.band_name,
-      songTitle: row.song_title,
-    });
+    await Promise.all([
+      markRecentlyPosted(env, row.id),
+      recordPost(env, {
+        uri: ref?.uri,
+        cid: ref?.cid,
+        kind: "original",
+        text: snippet,
+        lineId: row.id,
+        bandName: row.band_name,
+        songTitle: row.song_title,
+      }),
+    ]);
 
     return row.id;
   }

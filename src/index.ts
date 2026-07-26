@@ -157,18 +157,19 @@ async function dashboard(env: Env, url: URL): Promise<Response> {
   const filter = parsePostFilter(url);
   const page = Math.max(1, intParam(url, "page") ?? 1);
 
-  const [summary, posts, runs, resolved, bands, corpus] = await Promise.all([
+  const [summary, posts, runs, resolved, bands, corpus, filtered] = await Promise.all([
     getSummary(env, now),
     listPosts(env, { ...filter, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
     listRuns(env, 20),
     resolveSettings(env),
     bandLeaderboard(env, 10),
     countLyricLines(env),
+    // Unfiltered, the total is exactly what getSummary already counted — no need
+    // for a second full scan of `posts`. Filtered, it belongs in this batch rather
+    // than serialized behind it.
+    isFiltered(filter) ? countPosts(env, filter) : Promise.resolve(null),
   ]);
-
-  // Unfiltered, the total is exactly what getSummary already counted — no need
-  // for a second full scan of `posts`.
-  const total = isFiltered(filter) ? await countPosts(env, filter) : summary.totalPosts;
+  const total = filtered ?? summary.totalPosts;
 
   const html = renderDashboard({
     summary,
@@ -227,7 +228,10 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
   // Goes through the same path as the poller, and honours DRY_RUN.
   if (action === "reply-to") {
     if (request.method !== "POST") return json({ error: "POST required" }, 405);
-    const body = (await request.json().catch(() => null)) as { url?: unknown } | null;
+    const body = (await request.json().catch(() => null)) as {
+      url?: unknown;
+      force?: unknown;
+    } | null;
     const target = typeof body?.url === "string" ? body.url.trim() : "";
     if (!target) return json({ error: "expected { url: string }" }, 400);
 
@@ -237,7 +241,11 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
         loadSettings(env),
         getDownvotedLineIds(env),
       ]);
-      const outcome = await replyToPost(env, post, settings, exclude, botHandle(env));
+      // `force: true` re-answers a post the bot has already replied to. Off by
+      // default so a double-paste doesn't publish a duplicate.
+      const outcome = await replyToPost(env, post, settings, exclude, botHandle(env), {
+        force: body?.force === true,
+      });
       return json({
         ok: true,
         dryRun: isDryRun(env),

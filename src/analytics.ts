@@ -391,5 +391,3 @@ export async function bandLeaderboard(
   return res.results ?? [];
 }
 
-// ---- helpers -----------------------------------------------------------------
-

@@ -111,7 +111,7 @@ describe("renderDashboard", () => {
     // reply gives no hint why — so the dashboard has to say it.
     const partial = render({ corpus: { lines: 1000, positioned: 250 } });
     expect(partial).toContain("25% passage-ready");
-    expect(partial).toContain("seed --force");
+    expect(partial).toContain("cf.sh backfill");
     expect(render()).toContain(">passage-ready<"); // fully positioned: no percentage
   });
 

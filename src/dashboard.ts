@@ -225,7 +225,7 @@ const STYLES = `<style>
   main { padding:24px; max-width:1200px; margin:0 auto; display:grid; gap:24px; }
   .badge { font-size:11px; padding:3px 9px; border-radius:999px; background:var(--chip);
     color:var(--muted); font-weight:600; }
-  .badge.warn { background:#4a2c00; color:#ffc06e; border-color:#6b4300; cursor:help; }
+  .badge.warn { background:#4a2c00; color:#ffc06e; cursor:help; }
   .badge.live { background:#3ddc8422; color:var(--up); }
   .badge.dry  { background:#ffb62e22; color:#ffb62e; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
@@ -356,7 +356,7 @@ document.getElementById('reply-to').addEventListener('submit', async (ev) => {
       toast(j.dryRun ? 'Composed (dry run)' : 'Reply published');
     }
   } catch (e) {
-    out.innerHTML = '<strong style="color:var(--down)">Failed</strong> — ' + e.message;
+    out.innerHTML = '<strong style="color:var(--down)">Failed</strong> — ' + esc(e.message);
   } finally {
     btn.disabled = false; btn.textContent = 'Compose reply';
   }
@@ -398,7 +398,9 @@ function pickHealth(s: Summary): string {
  * A line harvested before positions existed has `pos = NULL` and will always be
  * quoted alone, however the tuning is set — and there is no way to tell that from
  * the reply itself, which just looks like a short one. Shown as a warning below
- * 100% so the fix (`cf.sh seed --force`) is discoverable from the symptom.
+ * 100% so the fix (`cf.sh backfill`) is discoverable from the symptom. Not
+ * `seed --force` — that re-fetches an arbitrary MusicBrainz subset and may never
+ * revisit the songs that need it, which is why the backfill exists.
  */
 function passageBadge(c: CorpusSize): string {
   if (c.lines === 0) return "";
@@ -406,7 +408,7 @@ function passageBadge(c: CorpusSize): string {
   if (pct >= 100) return `<span class="badge">passage-ready</span>`;
   return (
     `<span class="badge warn" title="Lines without a stored position can only be quoted ` +
-    `one at a time. Re-run: ./scripts/cf.sh seed --force">${pct}% passage-ready</span>`
+    `one at a time. Fix: ./scripts/cf.sh backfill">${pct}% passage-ready</span>`
   );
 }
 

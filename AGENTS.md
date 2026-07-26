@@ -224,12 +224,19 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **One reply path.** `replyToPost()` is the single compose-and-record chain; the notification poller and the
   manual `/api/reply-to` route both go through it, and `resolvePostTarget()` turns a pasted URL into the same
   `MentionNotification` shape the poller produces. Don't fork a second path for manual replies — the safety
-  filter, snippet cap, DRY_RUN gate and analytics recording all live on this one.
+  filter, **dedupe**, snippet cap, DRY_RUN gate and analytics recording all live on this one. Dedupe used to
+  sit in the poller instead, so the manual route had none and re-answering a post published a duplicate;
+  `force: true` now makes a deliberate repeat an explicit request rather than an accident.
 - **A 👎 is functional, not decorative.** Line eligibility is enforced at the source: `getRandomLyricLines`
   and `getPassageContext` exclude downvoted lines **in SQL**, so any future line consumer inherits the
   filter. `matchLyric` also filters its Vectorize results — that one is unavoidable, since Vectorize can't
   express the predicate. A downvoted line is excluded as *context* too, not just as the headline: "a 👎
   retires the line" is a simpler promise to keep than one with an exception in it.
+- **The cron strings are duplicated across `wrangler.jsonc` and `ACTIONS`, and `crons.test.ts` asserts they
+  agree.** Nothing at runtime notices a mismatch — `jobForCron` returns undefined and `scheduled()` returns —
+  so the job silently stops while the Worker still reports healthy. That is not hypothetical: the poll
+  interval was changed in `wrangler.jsonc` alone and the bot stopped replying to every mention. If you change
+  a schedule, change both.
 - **`ACTIONS` in `index.ts` is the one registry of what this Worker can be asked to do.** Cron entries carry
   a `cron`; actions taking query params take a `URL`. Both go through `withRun`, so run accounting can't
   drift. `/run/<name>` is validated against the registry **before** `withRun` opens a row — an unchecked

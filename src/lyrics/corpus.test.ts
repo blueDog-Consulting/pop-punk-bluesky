@@ -85,11 +85,23 @@ describe("backfillPositions", () => {
     expect(written).toBeGreaterThanOrEqual(3);
   });
 
-  it("drops lines the source no longer returns, so they stop being retried", async () => {
-    const { env, deleted } = makeEnv();
-    const stats = await backfillPositions(env, 1_700_000_000, { limit: 5 });
-    expect(deleted).toContain(1);
-    expect(stats.linesDropped).toBe(2);
+  it("deletes by exclusion, in the same batch as the inserts", async () => {
+    // The delete names what to keep, so it cannot be issued without the evidence
+    // that makes it safe; and it rides in the inserts' batch because "still
+    // position-less" is only true once those have landed.
+    const { env, batches, prepare } = makeEnv();
+    await backfillPositions(env, 1_700_000_000, { limit: 5 });
+
+    const del = prepare.mock.calls.map((c) => c[0] as string).find((q) => q.includes("DELETE"));
+    expect(del).toContain("json_each");
+    expect(del).toContain("pos IS NULL");
+    expect(batches).toHaveLength(1); // one round trip, inserts + delete together
+  });
+
+  it("refuses to delete a song's lines when nothing came back", async () => {
+    const { dropUnpositionedLines } = await import("./../state");
+    const env = { DB: { prepare: () => ({ bind: () => ({}) }) } } as unknown as Env;
+    expect(() => dropUnpositionedLines(env, 1, [])).toThrow(/refusing/);
   });
 
   it("leaves a song alone when the fetch fails, rather than deleting its lines", async () => {
@@ -99,7 +111,6 @@ describe("backfillPositions", () => {
     const stats = await backfillPositions(env, 1_700_000_000, { limit: 5 });
 
     expect(stats.songsProcessed).toBe(0);
-    expect(stats.linesDropped).toBe(0);
     expect(deleted).toEqual([]);
     expect(batches).toEqual([]);
   });

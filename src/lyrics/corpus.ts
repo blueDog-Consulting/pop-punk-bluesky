@@ -12,7 +12,7 @@ import {
   dropUnpositionedLines,
   markLinesEmbedded,
 } from "./../state";
-import { fetchLines, getJson, FETCH_TTL_SECONDS } from "./fetch";
+import { fetchLines, getJson, FETCH_TTL_SECONDS, type ExtractedLine } from "./fetch";
 import { loadSettings } from "./../settings";
 
 interface BandSeed {
@@ -57,6 +57,36 @@ async function musicbrainzTracks(artist: string, limit: number): Promise<string[
     if (rec.title) titles.add(rec.title.trim());
   }
   return [...titles];
+}
+
+/**
+ * Statements that write one song's fetched lines, plus its cache stamps.
+ *
+ * Shared because the two callers must produce byte-identical rows: `lineId` keys
+ * `posts.line_id` (what makes a 👎 stick) and the `recent:<id>` flags, so if the
+ * seeder and the repair job ever derived it differently the repair would insert
+ * duplicates instead of updating in place, orphaning both. Spelling it once is the
+ * only thing keeping that true as columns get added.
+ */
+function songWrite(
+  env: Env,
+  song: { id: number; band: string; title: string },
+  result: { lines: ExtractedLine[]; stamps: D1PreparedStatement[] },
+): D1PreparedStatement[] {
+  return [
+    ...result.stamps,
+    ...result.lines.map((l) =>
+      lyricLineInsert(env, {
+        id: lineId(song.band, song.title, l.line),
+        song_id: song.id,
+        band_name: song.band,
+        song_title: song.title,
+        line: l.line,
+        pos: l.pos,
+        candidate: l.candidate,
+      }),
+    ),
+  ];
 }
 
 export interface CorpusStats {
@@ -121,20 +151,7 @@ export async function buildCorpus(
       if (result.lines.length > 0) {
         const songId = await upsertSong(env, bandId, title, result.source, now);
         songsFetched++;
-        inserts = [
-          ...inserts,
-          ...result.lines.map((l) =>
-            lyricLineInsert(env, {
-              id: lineId(band.name, title, l.line),
-              song_id: songId,
-              band_name: band.name,
-              song_title: title,
-              line: l.line,
-              pos: l.pos,
-              candidate: l.candidate,
-            }),
-          ),
-        ];
+        inserts = songWrite(env, { id: songId, band: band.name, title }, result);
         linesInserted += result.lines.length;
       }
       if (inserts.length > 0) await env.DB.batch(inserts);
@@ -147,8 +164,6 @@ export async function buildCorpus(
 export interface BackfillStats {
   songsProcessed: number;
   linesPositioned: number;
-  /** Lines the source no longer returns, removed so they stop being retried. */
-  linesDropped: number;
   /** Songs still awaiting positions after this batch — 0 means done. */
   remainingSongs: number;
 }
@@ -180,7 +195,6 @@ export async function backfillPositions(
 
   let songsProcessed = 0;
   let linesPositioned = 0;
-  let linesDropped = 0;
 
   for (const song of songs) {
     // force: the whole point is to re-read a song the cache says we already have.
@@ -195,29 +209,27 @@ export async function backfillPositions(
     );
     if (!result || result.lines.length === 0) continue; // leave it for another run
 
+    // Refresh the songs row too. Omitting it left `source`/`fetched_at` describing
+    // the *previous* fetch on exactly the rows this job rewrote, so a song that now
+    // resolves via lyrics.ovh would still claim lrclib.
+    const bandId = await upsertBand(env, song.band_name);
+    const songId = await upsertSong(env, bandId, song.song_title, result.source, now);
+
     await env.DB.batch([
-      ...result.stamps,
-      ...result.lines.map((l) =>
-        lyricLineInsert(env, {
-          id: lineId(song.band_name, song.song_title, l.line),
-          song_id: song.song_id,
-          band_name: song.band_name,
-          song_title: song.song_title,
-          line: l.line,
-          pos: l.pos,
-          candidate: l.candidate,
-        }),
-      ),
+      ...songWrite(env, { id: songId, band: song.band_name, title: song.song_title }, result),
+      // Same batch as the inserts: the delete means "still position-less after this
+      // write", which is only true once the write has landed.
+      dropUnpositionedLines(env, songId, result.lines.map((l) =>
+        lineId(song.band_name, song.song_title, l.line),
+      )),
     ]);
     linesPositioned += result.lines.length;
-    linesDropped += await dropUnpositionedLines(env, song.song_id);
     songsProcessed++;
   }
 
   return {
     songsProcessed,
     linesPositioned,
-    linesDropped,
     remainingSongs: await countUnpositionedSongs(env),
   };
 }

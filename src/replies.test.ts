@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { isSafeToAnswer, cleanPostText, handleMentions } from "./replies";
+import { isSafeToAnswer, cleanPostText, handleMentions, replyToPost } from "./replies";
 import * as bluesky from "./bluesky";
 import type { Env } from "./env";
 
@@ -85,5 +85,73 @@ describe("idle-poll cost", () => {
     await handleMentions(env);
 
     expect(writes).toEqual(["bsky:notif_cursor"]);
+  });
+});
+
+describe("reply dedupe on the shared path", () => {
+  const target = {
+    uri: "at://already",
+    cid: "c",
+    reason: "mention" as const,
+    authorHandle: "someone.bsky.social",
+    authorDid: "did:plc:x",
+    text: "what's a good song?",
+    root: { uri: "at://already", cid: "c" },
+    parent: { uri: "at://already", cid: "c" },
+  };
+  const settings = {
+    matchTopK: 25,
+    rerankTopN: 4,
+    snippetMaxChars: 260,
+    passageMaxLines: 8,
+    lineMaxChars: 150,
+  };
+  // Enough to get past dedupe and reach the match, which finds nothing — these
+  // tests are about the gate, not what happens after it.
+  const envWith = (handled: string[], get = async (k: string) => (handled.includes(k) ? "1" : null)) =>
+    ({
+      STATE: { get },
+      AI: { run: async () => ({ data: [[0.1]] }) },
+      LYRICS_INDEX: { query: async () => ({ matches: [] }) },
+      AI_EMBED_MODEL: "e",
+    }) as unknown as Env;
+
+  it("refuses a post the bot has already answered", async () => {
+    // The manual route had no dedupe at all, so pasting a URL the poller already
+    // answered — or pasting the same one twice — published a second public reply.
+    const out = await replyToPost(
+      envWith(["handled:at://already"]),
+      target,
+      settings,
+      new Set(),
+      "bot.bsky.social",
+    );
+    expect(out).toEqual({ replied: false, reason: "already-answered" });
+  });
+
+  it("re-answers when force is set, so a deliberate repeat is a decision", async () => {
+    const out = await replyToPost(
+      envWith(["handled:at://already"]),
+      target,
+      settings,
+      new Set(),
+      "bot.bsky.social",
+      { force: true },
+    );
+    // Past the dedupe; stops at the match for lack of a corpus in this env.
+    expect(out.reason).toBe("no-match");
+  });
+
+  it("skips the read when the poller has already checked in its batch", async () => {
+    const get = vi.fn(async () => null);
+    await replyToPost(
+      envWith([], get),
+      target,
+      settings,
+      new Set(),
+      "bot.bsky.social",
+      { alreadyChecked: true },
+    );
+    expect(get).not.toHaveBeenCalledWith("handled:at://already");
   });
 });

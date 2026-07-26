@@ -244,9 +244,11 @@ async function requestChoice(
 export function readChoice(out: unknown): Choice | null {
   if (!out || typeof out !== "object") return null;
   const response = (out as { response?: unknown }).response;
-  // coerceChoice already rejects anything without a finite `choice`, so the
-  // top-level object is a safe last resort.
-  return typeof response === "string" ? parseChoice(response) : coerceChoice(response ?? out);
+  // `findChoice` rather than `coerceChoice`, so a wrapper object is tolerated on
+  // this path too. Otherwise {"response":{"result":{"choice":2}}} parsed when it
+  // arrived as a string and failed when it arrived already-structured, which is a
+  // difference in the transport, not in the answer.
+  return typeof response === "string" ? parseChoice(response) : findChoice(response ?? out);
 }
 
 /** Read a Choice out of an already-structured object. */

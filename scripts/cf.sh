@@ -102,11 +102,16 @@ api() {
     "https://api.cloudflare.com/client/v4$1"
 }
 
-jq_get() { node -e '
+# Read stdin, JSON.parse it, and run $1 against the parsed value as `o`. The single
+# place that knows how to drain stdin — every JSON reader below goes through it, so a
+# fix here (chunked reads, encodings) reaches all of them.
+node_json() { node -e '
   let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-    try { const o=JSON.parse(s); process.stdout.write(String(eval("o"+process.argv[1]) ?? "")); }
+    try { const o=JSON.parse(s); '"$1"' }
     catch { process.exit(1); }
-  });' "$1"; }
+  });' "${2:-}"; }
+
+jq_get() { node_json 'process.stdout.write(String(eval("o"+process.argv[1]) ?? ""));' "$1"; }
 
 # Verify the token works AND that it can see the requested account. This runs
 # before every mutating command so a wrong-account deploy fails up front.
@@ -158,27 +163,19 @@ wr() { npx wrangler "$@"; }
 cmd_whoami() {
   banner
   info "Worker bindings visible to this account:"
-  wr kv namespace list 2>/dev/null | node -e '
-    let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      try{ for(const n of JSON.parse(s)) console.log("  kv        ", n.title, n.id); }catch{}
-    });' || true
-  wr d1 list --json 2>/dev/null | node -e '
-    let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      try{ for(const d of JSON.parse(s)) console.log("  d1        ", d.name, d.uuid); }catch{}
-    });' || true
+  wr kv namespace list 2>/dev/null |
+    node_json 'for (const n of o) console.log("  kv        ", n.title, n.id);' || true
+  wr d1 list --json 2>/dev/null |
+    node_json 'for (const d of o) console.log("  d1        ", d.name, d.uuid);' || true
   wr vectorize list 2>/dev/null | sed 's/^/  vectorize  /' || true
 }
 
 # Look up a resource id by name from wrangler's JSON listings, so we never parse
 # the (less stable) output of the `create` commands.
-kv_id_for()   { wr kv namespace list 2>/dev/null | node -e '
-  let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-    try{ const m=JSON.parse(s).find(n=>n.title.endsWith(process.argv[1])); process.stdout.write(m?m.id:""); }catch{}
-  });' "$1"; }
-d1_id_for()   { wr d1 list --json 2>/dev/null | node -e '
-  let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-    try{ const m=JSON.parse(s).find(d=>d.name===process.argv[1]); process.stdout.write(m?m.uuid:""); }catch{}
-  });' "$1"; }
+kv_id_for() { wr kv namespace list 2>/dev/null |
+  node_json 'const m=o.find(n=>n.title.endsWith(process.argv[1])); process.stdout.write(m?m.id:"");' "$1"; }
+d1_id_for() { wr d1 list --json 2>/dev/null |
+  node_json 'const m=o.find(d=>d.name===process.argv[1]); process.stdout.write(m?m.uuid:"");' "$1"; }
 
 # Patch an id into wrangler.jsonc by targeted replacement — the file is JSONC
 # with comments, so a JSON parse/stringify round trip would strip them.
@@ -254,14 +251,11 @@ cmd_schema() {
 # which returns NULL and trips the NOT NULL on applied_at.
 readonly SQ="'"
 
-# Run a query and print one column, one row per line. Routed through jq_get's
-# node-reads-stdin helper rather than hand-rolling a fifth copy of it.
+# Run a query and print one column, one row per line.
 d1_query() {
   wr d1 execute "$D1_NAME" --remote --json --command "$1" 2>/dev/null |
-    node -e '
-      let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-        try{ const r=JSON.parse(s); for(const row of (r[0]?.results ?? [])) console.log(row[process.argv[1]]); }catch{}
-      });' "$2" || true
+    node_json 'for (const row of (o[0]?.results ?? [])) console.log(row[process.argv[1]]);' "$2" ||
+    true
 }
 
 run_migrations() {
@@ -366,6 +360,14 @@ cmd_deploy() {
 
 # An explicit URL always wins; sniffing the deployed hostname is a convenience, so
 # a failure to sniff must never override an argument the caller gave.
+# The guarded routes all need this; `call_route` prints the better recovery text
+# when the key is wrong, so this only catches it being absent.
+require_key() {
+  [[ -n "${MANUAL_TRIGGER_KEY:-}" ]] ||
+    die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
+  printf '%s' "$MANUAL_TRIGGER_KEY"
+}
+
 resolve_host() {
   local host="${1:-}"
   if [[ -z "$host" ]]; then
@@ -377,9 +379,6 @@ resolve_host() {
 }
 
 # seed [--force] [URL] [maxBands] [tracksPerBand]
-#
-# An explicit URL wins; auto-detection is only a convenience, so a failure to
-# sniff the deployed hostname must not override an argument the caller gave.
 cmd_seed() {
   banner
   local force=""
@@ -388,8 +387,7 @@ cmd_seed() {
 
   host="$(resolve_host "$host")"
 
-  key="${MANUAL_TRIGGER_KEY:-}"
-  [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
+  key="$(require_key)"
 
   # Bounded first runs are polite: we don't rate-limit MusicBrainz, which asks
   # for ~1 req/sec, and the full band list is 79 lookups.
@@ -448,8 +446,7 @@ cmd_backfill() {
   banner
   local host="${1:-}" batch="${2:-25}" key prev="" out remaining pass=0
   host="$(resolve_host "$host")"
-  key="${MANUAL_TRIGGER_KEY:-}"
-  [[ -n "$key" ]] || die "MANUAL_TRIGGER_KEY must be set in $LOADED_FROM to call the guarded routes"
+  key="$(require_key)"
 
   while :; do
     pass=$((pass + 1))

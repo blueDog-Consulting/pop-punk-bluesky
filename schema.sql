@@ -44,9 +44,12 @@ CREATE TABLE IF NOT EXISTS lyric_lines (
 );
 
 -- `candidate` leads: countLyricLines filters on it alone (and runs on the unauthed
--- /health route), while the embed queue's `embedded = 0 AND candidate = 1` is still
--- an exact seek. A song_id-only index would be a redundant prefix of the pos one.
-CREATE INDEX IF NOT EXISTS idx_lyric_lines_embedded ON lyric_lines(candidate, embedded);
+-- /health route). `id` and `pos` ride along so that count stays *covering* and so
+-- getRandomLyricLines can range-scan on id instead of sorting every matching row.
+-- The embed queue's `embedded = 0 AND candidate = 1` is still an exact seek.
+-- Verified with EXPLAIN QUERY PLAN; see migrations/004_index_coverage.sql.
+CREATE INDEX IF NOT EXISTS idx_lyric_lines_embedded
+  ON lyric_lines(candidate, embedded, id, pos);
 -- Serves the passage window: neighbours of a match are a range scan on (song_id, pos).
 CREATE INDEX IF NOT EXISTS idx_lyric_lines_pos ON lyric_lines(song_id, pos);
 
@@ -113,7 +116,9 @@ CREATE TABLE IF NOT EXISTS runs (
   error         TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
+-- Carries `ok` so getSummary's 24h failure count is index-only; the DESC prefix
+-- still serves listRuns' ordering.
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC, ok);
 
 -- Applied migration ledger (see migrations/README.md). Created by `cf.sh migrate`
 -- before any migration runs; declared here so a fresh database matches.
