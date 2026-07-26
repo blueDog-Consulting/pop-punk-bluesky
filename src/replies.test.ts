@@ -23,6 +23,17 @@ describe("cleanPostText", () => {
 });
 
 
+const mention = (uri: string) => ({
+  uri,
+  cid: "c",
+  reason: "mention" as const,
+  authorHandle: "someone.bsky.social",
+  authorDid: "did:plc:x",
+  text: "@bot.bsky.social what's a good song?",
+  root: { uri, cid: "c" },
+  parent: { uri, cid: "c" },
+});
+
 describe("idle-poll cost", () => {
   // What an empty poll costs is what scales with cron frequency: a poll with no new
   // mentions does no AI work at all, so the KV writes are the whole marginal cost of
@@ -47,6 +58,14 @@ describe("idle-poll cost", () => {
             all: async () => ({ results: [] }),
             first: async () => null,
             run: async () => ({}),
+          }),
+        },
+        // One vector hit -> a single candidate, so the pick short-circuits and the
+        // reply path runs end to end without needing the rerank/LLM stubs.
+        AI: { run: async () => ({ data: [[0.1]] }) },
+        LYRICS_INDEX: {
+          query: async () => ({
+            matches: [{ id: "L1", score: 0.9, metadata: { line: "a line", band: "B", song: "S" } }],
           }),
         },
         BLUESKY_HANDLE: "bot.bsky.social",
