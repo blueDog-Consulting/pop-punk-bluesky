@@ -152,6 +152,12 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   string `"false"` goes live, so a typo or a missing var keeps the bot quiet (pinned by a test in
   `env.test.ts`). It is currently `"false"` in `wrangler.jsonc` — the deployed bot posts for real. Never
   make tests or examples post: they must construct their own env, not inherit the deployed value.
+- **The match is deterministic, so variety has to be enforced.** Embedding, Vectorize recall and the
+  reranker all return the same thing for the same post text; `temperature` on a constrained 1-of-N pick
+  barely moves it. Without the recent-use filter a reply is a pure function of the post, so every similar
+  mention gets the identical words — and re-running one post always returns the same line. `matchLyric`
+  filters the **shortlist** (a handful of KV reads), not the full recall set (up to 50), and keeps the whole
+  shortlist if every line is recent: a repeat beats no reply. Both quote paths now mark what they used.
 - **Idempotency is required.** Overlapping crons and retries must never double-reply or double-post. Use the
   KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`) and the notification
   cursor. When adding flows, key new work in KV/D1 similarly.

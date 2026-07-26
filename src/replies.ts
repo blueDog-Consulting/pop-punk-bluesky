@@ -1,7 +1,13 @@
 import { botHandle, type Env } from "./env";
 import { listMentions, reply, type MentionNotification } from "./bluesky";
 import { matchLyric, composeQuote } from "./match";
-import { getNotifCursor, setNotifCursor, isHandled, markHandled } from "./state";
+import {
+  getNotifCursor,
+  setNotifCursor,
+  isHandled,
+  markHandled,
+  markRecentlyPosted,
+} from "./state";
 import { loadSettings, type Settings } from "./settings";
 import { getDownvotedLineIds, recordPost } from "./analytics";
 
@@ -102,6 +108,12 @@ export async function replyToPost(
 
   const snippet = await composeQuote(env, match, settings);
   const ref = await reply(env, snippet, { root: m.root, parent: m.parent });
+
+  // Retire the line for a while, the same way an original post does. Without this
+  // the reply path is a pure function of the post text, so every similar mention
+  // gets answered with the identical words — and re-running the same post always
+  // returns the same line.
+  await markRecentlyPosted(env, match.id);
 
   await recordPost(env, {
     uri: ref?.uri,

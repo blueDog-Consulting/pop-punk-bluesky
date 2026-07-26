@@ -160,10 +160,12 @@ describe("matchLyric pipeline", () => {
     { id: "c", score: 0.78, metadata: { line: "line about growing up", band: "B3", song: "S3" } },
   ];
 
-  function makeEnv(aiRun: ReturnType<typeof vi.fn>) {
+  function makeEnv(aiRun: ReturnType<typeof vi.fn>, recent: string[] = []) {
     return {
       AI: { run: aiRun },
       LYRICS_INDEX: { query: vi.fn().mockResolvedValue({ matches: vectorMatches }) },
+      // matchLyric checks the recent-use flags before handing candidates to the LLM.
+      STATE: { get: async (k: string) => (recent.includes(k) ? "1" : null) },
       AI_EMBED_MODEL: "embed-model",
       AI_RERANK_MODEL: "rerank-model",
       AI_TEXT_MODEL: "text-model",
@@ -239,6 +241,41 @@ describe("matchLyric pipeline", () => {
     const rerankCall = run.mock.calls.find((c) => c[0] === "rerank-model");
     expect(rerankCall).toBeUndefined(); // single candidate short-circuits rerank
     expect(match!.id).toBe("c");
+  });
+
+  it("skips a line used in a recent post, so similar posts don't get identical replies", async () => {
+    // Everything upstream is deterministic, so without this the reply is a pure
+    // function of the post text and repeats forever.
+    const run = vi.fn().mockImplementation((model: string) => {
+      if (model === "embed-model") return Promise.resolve({ data: [[0.1]] });
+      if (model === "rerank-model")
+        return Promise.resolve({
+          response: [{ id: 0, score: 0.9 }, { id: 1, score: 0.8 }, { id: 2, score: 0.7 }],
+        });
+      return Promise.resolve({ response: '{"choice": 1, "reason": "ok"}' });
+    });
+    // "a" is the reranker's top but was posted recently, so the pick never sees it.
+    const env = makeEnv(run, ["recent:a"]);
+
+    const match = await matchLyric(env, "a post", { ...settings, rerankTopN: 3 }, noExclusions);
+
+    expect(match!.id).toBe("b");
+    const llmCall = run.mock.calls.find((c) => c[0] === "text-model")!;
+    expect(llmCall[1].messages[1].content).not.toContain("line about leaving town");
+  });
+
+  it("still answers when every shortlisted line is recent — a repeat beats silence", async () => {
+    const run = vi.fn().mockImplementation((model: string) => {
+      if (model === "embed-model") return Promise.resolve({ data: [[0.1]] });
+      if (model === "rerank-model")
+        return Promise.resolve({ response: [{ id: 0, score: 0.9 }, { id: 1, score: 0.8 }] });
+      return Promise.resolve({ response: '{"choice": 1, "reason": "ok"}' });
+    });
+    const env = makeEnv(run, ["recent:a", "recent:b", "recent:c"]);
+
+    const match = await matchLyric(env, "a post", settings, noExclusions);
+    expect(match).not.toBeNull();
+    expect(match!.id).toBe("a"); // the reranker's best, unfiltered
   });
 
   it("returns null when every candidate is excluded", async () => {

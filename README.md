@@ -105,6 +105,20 @@ curl -s -X POST "$URL/api/reply-to?key=$KEY" \
 Replying to a post that is itself a reply threads under the original root, not
 under the post you pasted.
 
+### Why a given post gets a given line
+
+The pipeline is deterministic: the same post text produces the same embedding, the
+same Vectorize hits and the same rerank order, so the same line comes back. That's
+wanted for replies — each mention is a different post, and the bot answers each once.
+
+What isn't wanted is the bot repeating itself across *similar* posts, so a line used
+in a recent post is filtered out of the shortlist before the model picks (the same
+30-day rule original posts follow). Ask the same post twice and you'll get a
+different line the second time, because the first one has been retired.
+
+If every shortlisted line is recent, the filter steps aside rather than dropping the
+reply — a repeat beats silence.
+
 ### 👍 / 👎 feedback actually changes behaviour
 
 Votes aren't just recorded. **A 👎 removes that lyric line from future use** — it's filtered out of Vectorize

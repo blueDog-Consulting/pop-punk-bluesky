@@ -1,7 +1,7 @@
 import type { Env } from "./env";
-import { embed, rerank, pickBestLyric, type Candidate } from "./ai";
+import { embed, rerank, pickBestLyric, type Candidate, type RankedCandidate } from "./ai";
 import { POST_MAX_GRAPHEMES } from "./bluesky";
-import { getPassageContext } from "./state";
+import { getPassageContext, wasRecentlyPosted } from "./state";
 import type { Settings } from "./settings";
 
 export interface Match {
@@ -65,8 +65,9 @@ export async function matchLyric(
   const shortlist = await rerank(env, cleaned, candidates, settings.rerankTopN);
   if (shortlist.length === 0) return null;
 
-  const picked = await pickBestLyric(env, cleaned, shortlist);
-  const chosen = shortlist.find((c) => c.id === picked.id) ?? shortlist[0];
+  const fresh = await dropRecentlyUsed(env, shortlist);
+  const picked = await pickBestLyric(env, cleaned, fresh);
+  const chosen = fresh.find((c) => c.id === picked.id) ?? fresh[0];
 
   return {
     id: chosen.id,
@@ -77,6 +78,29 @@ export async function matchLyric(
     rerankScore: chosen.rerankScore,
     reason: picked.reason,
   };
+}
+
+/**
+ * Drop lines already used in a recent post, so the bot doesn't answer every
+ * similar mention with the same words.
+ *
+ * Everything upstream is deterministic — the same post yields the same embedding,
+ * the same Vectorize hits and the same rerank order — so without this the reply is
+ * a pure function of the post text and repeats forever. Original posts have always
+ * applied this rule; replies did not, which is the asymmetry rather than anything
+ * about how the match itself works.
+ *
+ * Filters the shortlist (a handful) rather than the full recall set (up to 50), so
+ * this costs `rerankTopN` KV reads issued together, not one per candidate. Keeps
+ * the whole shortlist if every line is recent: a repeat beats no reply.
+ */
+async function dropRecentlyUsed(
+  env: Env,
+  shortlist: RankedCandidate[],
+): Promise<RankedCandidate[]> {
+  const recent = await Promise.all(shortlist.map((c) => wasRecentlyPosted(env, c.id)));
+  const fresh = shortlist.filter((_, i) => !recent[i]);
+  return fresh.length > 0 ? fresh : shortlist;
 }
 
 /**
