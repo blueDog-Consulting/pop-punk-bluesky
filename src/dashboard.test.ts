@@ -97,7 +97,7 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     filter: {},
     page: { current: 1, size: 25, total: 1 },
     now: 1_000_000,
-    corpusLines: 12_640,
+    corpus: { lines: 12_640, positioned: 12_640 },
     dryRun: false,
     textModel: TEXT_MODEL,
     ...over,
@@ -105,6 +105,15 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
 }
 
 describe("renderDashboard", () => {
+  it("warns when part of the corpus can't produce a passage, and says how much", () => {
+    // A pos-less line is quoted alone no matter how the tuning is set, and the
+    // reply gives no hint why — so the dashboard has to say it.
+    const partial = render({ corpus: { lines: 1000, positioned: 250 } });
+    expect(partial).toContain("25% passage-ready");
+    expect(partial).toContain("seed --force");
+    expect(render()).toContain(">passage-ready<"); // fully positioned: no percentage
+  });
+
   it("renders summary metrics", () => {
     const html = render();
     expect(html).toContain("12,640");        // corpus lines

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   countPosts,
   getDownvotedLineIds,
@@ -193,6 +193,14 @@ describe("vote-driven exclusion", () => {
 });
 
 describe("analytics never breaks the work", () => {
+  // These tests inject failures on purpose, and bestEffort logs each one. Silence
+  // it so a passing run doesn't print a wall of stack traces that reads as broken.
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   const broken = {
     DB: {
       prepare: () => {

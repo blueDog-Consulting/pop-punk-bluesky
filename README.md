@@ -209,6 +209,15 @@ never stored before:
 Without `--force` the rebuild is a no-op — the cache records that a song was fetched,
 not how it was parsed. Until it runs, replies quote a single line exactly as before.
 
+**Check it worked.** The dashboard header shows a `passage-ready` badge; below 100%
+it reads e.g. `62% passage-ready`, meaning that share of the corpus still has no
+stored position and can only ever be quoted one line at a time. `/health` reports
+the same as `corpus.positioned` / `corpus.lines`.
+
+Track selection comes from MusicBrainz and is not stable between runs, so one
+`seed --force` may not revisit every song the first seed found. Re-run it, or widen
+it (`seed --force <url> "" 16`), until the badge stops moving.
+
 The bot starts in **`DRY_RUN` mode** (composes and logs posts without sending).
 Watch a full cron cycle with `./scripts/cf.sh tail`, then flip it live by setting
 `DRY_RUN` to `"false"` in `wrangler.jsonc` and redeploying.

@@ -248,16 +248,25 @@ export async function getRandomLyricLines(env: Env, limit = 16): Promise<LyricLi
   return [...rows, ...(rest.results ?? [])];
 }
 
-/**
- * Size of the matchable corpus. Counts candidates only — context-only lines exist
- * to pad passages, so including them would inflate the number without the bot
- * having gained anything new to say.
- */
-export async function countLyricLines(env: Env): Promise<number> {
+export interface CorpusSize {
+  /** Matchable lines. Candidates only — context-only rows would inflate this. */
+  lines: number;
+  /**
+   * How many of those know their position in the song. A line without one can
+   * only ever be quoted alone, so this is the share of the corpus that can
+   * actually produce a passage. Rows harvested before positions existed sit at 0
+   * until a `seed --force` re-fetches their song.
+   */
+  positioned: number;
+}
+
+/** Both counts in one query — the dashboard and /health each want them together. */
+export async function countLyricLines(env: Env): Promise<CorpusSize> {
   const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM lyric_lines WHERE ${CANDIDATE_LINE_SQL}`,
-  ).first<{ n: number }>();
-  return row?.n ?? 0;
+    `SELECT COUNT(*) AS lines, COUNT(pos) AS positioned
+       FROM lyric_lines WHERE ${CANDIDATE_LINE_SQL}`,
+  ).first<CorpusSize>();
+  return { lines: row?.lines ?? 0, positioned: row?.positioned ?? 0 };
 }
 
 /**

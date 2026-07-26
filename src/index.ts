@@ -92,8 +92,8 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
-      const lines = await countLyricLines(env).catch(() => -1);
-      return json({ ok: true, dryRun: isDryRun(env), corpusLines: lines });
+      const corpus = await countLyricLines(env).catch(() => ({ lines: -1, positioned: -1 }));
+      return json({ ok: true, dryRun: isDryRun(env), corpus });
     }
 
     // One gate: resolve how (or whether) this request authenticated, once.
@@ -139,7 +139,7 @@ async function dashboard(env: Env, url: URL): Promise<Response> {
   const filter = parsePostFilter(url);
   const page = Math.max(1, intParam(url, "page") ?? 1);
 
-  const [summary, posts, runs, resolved, bands, corpusLines] = await Promise.all([
+  const [summary, posts, runs, resolved, bands, corpus] = await Promise.all([
     getSummary(env, now),
     listPosts(env, { ...filter, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
     listRuns(env, 20),
@@ -162,7 +162,7 @@ async function dashboard(env: Env, url: URL): Promise<Response> {
     filter,
     page: { current: page, size: PAGE_SIZE, total },
     now,
-    corpusLines,
+    corpus,
     dryRun: isDryRun(env),
     textModel: env.AI_TEXT_MODEL,
   });

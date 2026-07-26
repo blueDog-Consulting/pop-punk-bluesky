@@ -7,6 +7,7 @@ import {
   type Summary,
 } from "./analytics";
 import { bskyUrl } from "./bluesky";
+import type { CorpusSize } from "./state";
 import { SETTING_KEYS, SPEC, type SettingKey, type Settings } from "./settings";
 
 // Server-rendered dashboard. Inline CSS/JS keeps it a single Worker response with
@@ -60,7 +61,7 @@ export interface DashboardData {
   page: Page;
   now: number;
   /** Corpus size — a property of the lyric store, not of post/run analytics. */
-  corpusLines: number;
+  corpus: CorpusSize;
   /** Only what the view renders, so the template can't reach for bindings. */
   dryRun: boolean;
   textModel: string;
@@ -223,6 +224,7 @@ const STYLES = `<style>
   main { padding:24px; max-width:1200px; margin:0 auto; display:grid; gap:24px; }
   .badge { font-size:11px; padding:3px 9px; border-radius:999px; background:var(--chip);
     color:var(--muted); font-weight:600; }
+  .badge.warn { background:#4a2c00; color:#ffc06e; border-color:#6b4300; cursor:help; }
   .badge.live { background:#3ddc8422; color:var(--up); }
   .badge.dry  { background:#ffb62e22; color:#ffb62e; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
@@ -376,6 +378,24 @@ document.getElementById('settings').addEventListener('submit', async (ev) => {
 });
 </script>`;
 
+/**
+ * How much of the corpus can produce a passage rather than a lone line.
+ *
+ * A line harvested before positions existed has `pos = NULL` and will always be
+ * quoted alone, however the tuning is set — and there is no way to tell that from
+ * the reply itself, which just looks like a short one. Shown as a warning below
+ * 100% so the fix (`cf.sh seed --force`) is discoverable from the symptom.
+ */
+function passageBadge(c: CorpusSize): string {
+  if (c.lines === 0) return "";
+  const pct = Math.round((c.positioned / c.lines) * 100);
+  if (pct >= 100) return `<span class="badge">passage-ready</span>`;
+  return (
+    `<span class="badge warn" title="Lines without a stored position can only be quoted ` +
+    `one at a time. Re-run: ./scripts/cf.sh seed --force">${pct}% passage-ready</span>`
+  );
+}
+
 export function renderDashboard(d: DashboardData): string {
   const s = d.summary;
   const rated = s.upvotes + s.downvotes;
@@ -393,7 +413,8 @@ ${STYLES}
 <header>
   <h1>🎸 pop-punk-bluesky</h1>
   <span class="badge ${d.dryRun ? "dry" : "live"}">${d.dryRun ? "DRY RUN" : "LIVE"}</span>
-  <span class="badge">${d.corpusLines.toLocaleString()} lyric lines</span>
+  <span class="badge">${d.corpus.lines.toLocaleString()} lyric lines</span>
+  ${passageBadge(d.corpus)}
   <span class="badge">last post ${esc(timeAgo(s.lastPostAt, d.now))}</span>
   <span style="flex:1"></span>
   <span class="sub mono">${esc(d.textModel)}</span>
