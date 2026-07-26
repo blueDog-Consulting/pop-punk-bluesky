@@ -11,6 +11,20 @@ A Bluesky bot running on **Cloudflare Workers** that:
 
 The contextual match runs entirely on the Cloudflare stack — no external LLM key. See `README.md` for setup/deploy.
 
+## This bot is live
+
+`DRY_RUN` is `"false"` and the crons are running against a real Bluesky account. **Anything you change in
+the reply or post path affects public posts on the next deploy.** There is no staging environment.
+
+Consequences worth holding onto:
+
+- A bug here is visible to strangers, and a duplicate or repeated reply is the most likely shape it takes.
+- `wrangler.jsonc` `triggers.crons` currently polls every 3 minutes. The bot answers each mention once —
+  idempotency depends on the KV `handled:` flags and the notification cursor, so treat those as load-bearing.
+- To make it stop: set `DRY_RUN` to `"true"` and redeploy, or remove the crons in the Cloudflare dashboard
+  for an immediate halt with no deploy.
+- Prefer testing through the dashboard's **Reply to a post** panel, but note it publishes for real now.
+
 ## Golden rule: lyrics & copyright
 
 This is the most important constraint in the project. **Do not weaken it without explicit user instruction.**
@@ -150,8 +164,8 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   cold-start matter, and more deps means more audit surface.
 - **`DRY_RUN` is the one switch between logging and posting publicly, and it fails safe**: only the exact
   string `"false"` goes live, so a typo or a missing var keeps the bot quiet (pinned by a test in
-  `env.test.ts`). It is currently `"false"` in `wrangler.jsonc` — the deployed bot posts for real. Never
-  make tests or examples post: they must construct their own env, not inherit the deployed value.
+  `env.test.ts`). It is currently `"false"` — see "This bot is live" above. Never make tests or examples
+  post: they must construct their own env, not inherit the deployed value.
 - **The match is deterministic, so variety has to be enforced.** Embedding, Vectorize recall and the
   reranker all return the same thing for the same post text; `temperature` on a constrained 1-of-N pick
   barely moves it. Without the recent-use filter a reply is a pure function of the post, so every similar
@@ -306,8 +320,10 @@ Awaiting per iteration just adds latency to the loop, making the poll longer and
 overlap *more* likely. Closing the window properly needs the cursor advanced up front
 or a real lock, and a lock costs the per-poll KV write that was just removed.
 
-So: keep the interval comfortably longer than a busy poll takes. `*/5` leaves a wide
-margin; `* * * * *` does not.
+So: keep the interval comfortably longer than a busy poll takes. The deployed value is
+`*/3`, which needs roughly 30+ mentions in one poll before duration approaches the
+interval. `* * * * *` has no such margin. Watch poll durations in the dashboard's
+**Recent runs** panel — that, not cost, is the signal to back off.
 
 ## Known trade-offs, deliberately left alone
 
@@ -342,6 +358,13 @@ made without asking.
 - Default working branch for agent tasks: `claude/bluesky-pop-punk-bot-w6kwr6`. `main` holds the source of
   truth.
 - Do **not** open a PR unless explicitly asked.
+- **Never force-push, and never amend a commit that has been pushed.** The user pulls from these branches
+  and commits alongside. An amended commit does not replace the one they already have — the two become
+  siblings, and the merge that reunites them can keep the *old* side. That happened: a typecheck error was
+  fixed by amend + force-push, and the merge resurrected it, so the same broken build reached `main` twice.
+  Fix forward with an ordinary commit.
+- **Verify a fix against the remote, not the working tree.** `git show origin/main:<path>` is the check that
+  matters; a clean local tree says nothing about what the user will pull.
 - Changing the repo's **default branch** is a GitHub *setting* — not doable via the available tools; it needs a
   manual toggle in Settings -> Branches.
 

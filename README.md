@@ -11,7 +11,8 @@ leading up to it** — so the reply reads as a passage that lands, not a fragmen
 ## How it works
 
 ```
-@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ rerank to 4 ─▶ LLM picks ─▶ grow to a passage ─▶ reply w/ credit
+@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ rerank to 4 ─▶ drop recently-used
+         ─▶ LLM picks ─▶ grow to a passage ─▶ reply w/ credit
    cron  ─▶ pick a corpus line ─▶ grow to a passage ─▶ original post w/ credit
    cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ positioned lines ─▶ Vectorize + D1
 ```
@@ -74,8 +75,10 @@ It gives you:
   **LLM picks** (what share of replies the model chose, rather than falling back to the reranker's top
   line — a fallback reply reads fine, so this is the only way to see the pick stage failing), runs and
   failures in the last 24h, corpus size with a passage-ready badge, and a live/dry-run badge.
-- **Tuning** — edit `matchTopK`, `rerankTopN`, and `snippetMaxChars` and save. Values are stored in KV and
-  override `wrangler.jsonc` **without a redeploy**; clear a field to fall back to the deployed default.
+- **Tuning** — every value in the settings `SPEC` (`matchTopK`, `rerankTopN`, `snippetMaxChars`,
+  `passageMaxLines`, `lineMaxChars`), stored in KV and overriding `wrangler.jsonc` **without a redeploy**;
+  clear a field to fall back to the deployed default. `lineMaxChars` is the exception — it only affects
+  corpus harvesting, so it does nothing until the corpus is rebuilt.
 - **Recent runs** — every cron firing and manual trigger with duration, status, and per-run stats, so a failed
   poll is visible instead of buried in logs.
 - **Bands by reception** — which bands' lines actually land, ranked by net votes.
@@ -247,8 +250,9 @@ exact string `"false"` goes live — any other value (including a typo or an emp
 one) keeps it composing and logging instead, so a mistake fails quiet rather than
 loud. Watch a full cycle with `./scripts/cf.sh tail` before flipping it.
 
-While it is live, the poll cron replies to real @mentions every 10 minutes and the
-daily cron publishes a real post. To pause it without a redeploy, remove the crons
+While it is live, the poll cron replies to real @mentions on whatever interval
+`triggers.crons` specifies (currently every 3 minutes) and the daily cron publishes
+a real post. To pause it without a redeploy, remove the crons
 in the Cloudflare dashboard; to stop it properly, set `DRY_RUN` back to `"true"`
 and redeploy.
 
@@ -285,9 +289,26 @@ npm run test:migrations  # migration runner against real SQLite
 npm run typecheck # tsc --noEmit
 npm run dev       # wrangler dev (local, no account needed)
 npm run deploy    # ./scripts/cf.sh deploy
-npm run cf -- help    # all account-pinned commands
-npm run cf -- migrate # apply pending schema migrations only
+npm run cf -- help     # all account-pinned commands
+npm run cf -- migrate  # apply pending schema migrations only
+npm run cf -- backfill # repair lines that have no stored position
 ```
+
+## Operations
+
+Everything below is visible from the dashboard — you shouldn't need to query D1 to
+know whether the bot is healthy.
+
+| Symptom | What it means | Fix |
+| --- | --- | --- |
+| Replies are single lines | Those corpus lines have no stored position, so they can't be grown into a passage. The reply looks identical to one that legitimately had no room. | `./scripts/cf.sh backfill` — check the **passage-ready** badge |
+| `LLM picks` well below 100% | The model isn't returning a usable choice, so replies fall back to the reranker's top line. They still read fine, which is why this needs a number. | Try `AI_TEXT_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast` |
+| Same line for similar posts | Shouldn't happen — recently-used lines are filtered out. If it does, the corpus is small or heavily downvoted. | Widen `matchTopK`, or seed more bands |
+| A run shows failed | `Recent runs` carries the error text | — |
+| Poll duration approaching the cron interval | Overlapping polls can double-reply | Lengthen the interval |
+
+Schema changes need `./scripts/cf.sh schema` (migrations then `schema.sql`); it is
+safe to re-run and tracks what it has applied.
 
 ## Configuration
 
