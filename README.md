@@ -226,9 +226,15 @@ asks D1 exactly which songs still lack positions:
 It loops until nothing is left, and stops early if a pass makes no progress (a song
 whose lyrics source no longer answers stays single-line rather than looping forever).
 
-The bot starts in **`DRY_RUN` mode** (composes and logs posts without sending).
-Watch a full cron cycle with `./scripts/cf.sh tail`, then flip it live by setting
-`DRY_RUN` to `"false"` in `wrangler.jsonc` and redeploying.
+`DRY_RUN` in `wrangler.jsonc` controls whether the bot actually posts. Only the
+exact string `"false"` goes live — any other value (including a typo or an empty
+one) keeps it composing and logging instead, so a mistake fails quiet rather than
+loud. Watch a full cycle with `./scripts/cf.sh tail` before flipping it.
+
+While it is live, the poll cron replies to real @mentions every 10 minutes and the
+daily cron publishes a real post. To pause it without a redeploy, remove the crons
+in the Cloudflare dashboard; to stop it properly, set `DRY_RUN` back to `"true"`
+and redeploy.
 
 ## Local development
 

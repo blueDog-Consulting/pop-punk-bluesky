@@ -24,8 +24,9 @@
   },
 
   "vars": {
-    // DRY_RUN: when "true", compose+log posts/replies but do NOT send. Default safe.
-    "DRY_RUN": "true",
+    // DRY_RUN: anything other than the exact string "false" means compose+log but
+    // do NOT send. Set to "false" here, so the bot posts for real.
+    "DRY_RUN": "false",
     // Workers AI model ids (overridable without code changes).
     "AI_TEXT_MODEL": "@cf/google/gemma-4-26b-a4b-it",
     "AI_EMBED_MODEL": "@cf/qwen/qwen3-embedding-0.6b",

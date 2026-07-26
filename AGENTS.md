@@ -136,8 +136,10 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **Runtime deps are precious.** The only production dependency is `@atproto/api`. Everything else is dev
   tooling (wrangler, vitest, types). Don't add runtime deps without a strong reason — Workers bundle size and
   cold-start matter, and more deps means more audit surface.
-- **`DRY_RUN` defaults to `"true"`** — code composes and logs posts/replies instead of sending. Preserve this
-  default; never make the bot post by default in tests or examples.
+- **`DRY_RUN` is the one switch between logging and posting publicly, and it fails safe**: only the exact
+  string `"false"` goes live, so a typo or a missing var keeps the bot quiet (pinned by a test in
+  `env.test.ts`). It is currently `"false"` in `wrangler.jsonc` — the deployed bot posts for real. Never
+  make tests or examples post: they must construct their own env, not inherit the deployed value.
 - **Idempotency is required.** Overlapping crons and retries must never double-reply or double-post. Use the
   KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`) and the notification
   cursor. When adding flows, key new work in KV/D1 similarly.
