@@ -287,6 +287,27 @@ Rough headroom per cadence (idle, with the writes removed):
 | `*/10` | 144 | 288 | 0.3% of 100k | $0 |
 | `*/5` | 288 | 576 | 0.6% | $0 |
 | `*/2` | 720 | 1,440 | 1.4% | $0 |
+| `* * * * *` | 1,440 | 2,880 | 2.9% | $0 |
+
+**Resource cost is not what limits the cadence — poll duration is.** Cron invocations
+are not serialized. If a poll outlives its own interval the next one starts alongside
+it, reads the same un-advanced cursor, and sees the same mentions. Both runs then race
+on `isHandled`, and KV is eventually consistent, so the loser can read a stale miss and
+answer a mention that was already answered — publicly.
+
+A poll's duration is roughly `mentions x (embed + vectorize + rerank + LLM pick +
+reply)`, and the loop is deliberately serial (see the trade-offs section), so the LLM
+call dominates at a few seconds each. Ten mentions is plausibly a minute.
+
+Note what does *not* help: marking mentions handled inside the loop instead of
+batching at the end. `marks.push(markHandled(...))` already **calls** `markHandled`
+immediately — only the `await` is deferred, so the KV write is in flight either way.
+Awaiting per iteration just adds latency to the loop, making the poll longer and
+overlap *more* likely. Closing the window properly needs the cursor advanced up front
+or a real lock, and a lock costs the per-poll KV write that was just removed.
+
+So: keep the interval comfortably longer than a busy poll takes. `*/5` leaves a wide
+margin; `* * * * *` does not.
 
 ## Known trade-offs, deliberately left alone
 
