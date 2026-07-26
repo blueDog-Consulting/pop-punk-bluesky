@@ -1,5 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { parseChoice, readChoice, pickBestLyric, type Candidate } from "./ai";
+import {
+  FALLBACK_REASON,
+  NO_REASON_GIVEN,
+  parseChoice,
+  readChoice,
+  pickBestLyric,
+  type Candidate,
+} from "./ai";
 import type { Env } from "./env";
 
 describe("parseChoice", () => {
@@ -187,5 +194,84 @@ describe("pickBestLyric", () => {
 
   it("throws when given no candidates", async () => {
     await expect(pickBestLyric(envWith(vi.fn()), "a post", [])).rejects.toThrow(/no candidates/);
+  });
+});
+
+describe("pick labelling: a real pick is never reported as a fallback", () => {
+  const cands = [
+    { id: "a", line: "line one", band: "B", song: "S" },
+    { id: "b", line: "line two", band: "B", song: "S" },
+    { id: "c", line: "line three", band: "B", song: "S" },
+  ];
+  const envWith = (response: unknown) =>
+    ({ AI: { run: async () => response }, AI_TEXT_MODEL: "m" }) as unknown as Env;
+
+  it("reports a schema-shaped answer as a pick, not a fallback", async () => {
+    // choiceSchema deliberately has no `reason` field, so an answer that obeys it
+    // arrives with none. Treating an absent reason as "the model failed" mislabelled
+    // every successful structured pick and made pick_reason untrustworthy.
+    const out = await pickBestLyric(envWith({ response: { choice: 2 } }), "post", cands);
+    expect(out.id).toBe("b");
+    expect(out.reason).toBe(NO_REASON_GIVEN);
+    expect(out.reason).not.toBe(FALLBACK_REASON);
+  });
+
+  it("keeps the model's reason when it gives one", async () => {
+    const out = await pickBestLyric(
+      envWith({ response: '{"choice": 3, "reason": "fits the mood"}' }),
+      "post",
+      cands,
+    );
+    expect(out).toEqual({ id: "c", reason: "fits the mood" });
+  });
+
+  it("still reports a genuine fallback when nothing usable comes back", async () => {
+    const out = await pickBestLyric(envWith({ response: "I could not decide." }), "post", cands);
+    expect(out).toEqual({ id: "a", reason: FALLBACK_REASON });
+  });
+
+  it("falls back when the model picks outside the candidate range", async () => {
+    const out = await pickBestLyric(envWith({ response: { choice: 99 } }), "post", cands);
+    expect(out).toEqual({ id: "a", reason: FALLBACK_REASON });
+  });
+});
+
+describe("parseChoice brace handling", () => {
+  it("survives a brace inside the reason string", () => {
+    // The old /\{[^{}]*\}/ stopped at the inner brace, matched the fragment "{vibe}",
+    // failed to parse, and discarded a perfectly good answer.
+    expect(parseChoice('{"choice": 2, "reason": "the {vibe} matches"}')).toEqual({
+      choice: 2,
+      reason: "the {vibe} matches",
+    });
+  });
+
+  it("finds the choice inside a wrapper object", () => {
+    expect(parseChoice('{"result": {"choice": 2, "reason": "ok"}}')).toEqual({
+      choice: 2,
+      reason: "ok",
+    });
+  });
+
+  it("ignores an escaped quote when tracking string boundaries", () => {
+    expect(parseChoice('{"choice": 1, "reason": "she said \\"no\\" {twice}"}')).toEqual({
+      choice: 1,
+      reason: 'she said "no" {twice}',
+    });
+  });
+
+  it("takes the committed answer after a thinking trace, not a tentative one", () => {
+    const out = parseChoice(
+      '<think>maybe {"choice": 1}, though {"choice": 3} could work</think>\n{"choice": 2, "reason": "final"}',
+    );
+    expect(out).toEqual({ choice: 2, reason: "final" });
+  });
+
+  it("returns null for prose with no object at all", () => {
+    expect(parseChoice("I like the third one best.")).toBeNull();
+  });
+
+  it("returns null for an unbalanced fragment", () => {
+    expect(parseChoice('{"choice": 2, "reason": "cut off')).toBeNull();
   });
 });

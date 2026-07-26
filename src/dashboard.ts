@@ -87,8 +87,9 @@ function select(name: string, current: string, opts: Array<[string, string]>): s
   return `<select name="${esc(name)}">${options}</select>`;
 }
 
-function card(value: string, label: string): string {
-  return `<div class="card"><div class="n">${value}</div><div class="l">${esc(label)}</div></div>`;
+function card(value: string, label: string, title?: string): string {
+  const tip = title ? ` title="${esc(title)}"` : "";
+  return `<div class="card"${tip}><div class="n">${value}</div><div class="l">${esc(label)}</div></div>`;
 }
 
 /** Tuning input, with label/hint/bounds all taken from the settings SPEC. */
@@ -379,6 +380,19 @@ document.getElementById('settings').addEventListener('submit', async (ev) => {
 </script>`;
 
 /**
+ * Share of replies where the model actually chose, rather than the reranker's top
+ * line being used because nothing usable came back.
+ *
+ * Worth a tile because a fallback reply reads perfectly fine — you cannot tell from
+ * the post that the pick stage did nothing, so without this the LLM could be dead
+ * and the only symptom would be slightly worse replies.
+ */
+function pickHealth(s: Summary): string {
+  if (s.replies === 0) return "—";
+  return `${Math.round(((s.replies - s.fallbackPicks) / s.replies) * 100)}%`;
+}
+
+/**
  * How much of the corpus can produce a passage rather than a lone line.
  *
  * A line harvested before positions existed has `pos = NULL` and will always be
@@ -430,6 +444,14 @@ ${STYLES}
       ${card(`<span class="up">${s.upvotes}</span> / <span class="down">${s.downvotes}</span>`, "👍 / 👎")}
       ${card(approval === null ? "—" : approval + "%", "approval")}
       ${card(fmtScore(s.avgRerank), "avg rerank")}
+      ${card(
+        pickHealth(s),
+        "LLM picks",
+        "Share of replies where the model chose the line, rather than falling back " +
+          "to the reranker's top. Replies recorded before 2026-07 read low: a " +
+          "successful structured pick was mislabelled as a fallback, and the old " +
+          "rows cannot be told apart after the fact.",
+      )}
       ${card(s.runs24h.toLocaleString(), "runs 24h")}
       ${card(s.failures24h > 0 ? `<span class="down">${s.failures24h}</span>` : "0", "failures 24h")}
     </div>

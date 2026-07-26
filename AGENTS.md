@@ -74,6 +74,18 @@ amplifies into runaway loops, and the reported trigger is a **free-text string f
 `reason` (or any free string) back into the schema re-introduces that hazard. `reason` is explanatory only; it
 is still requested in the prompt and picked up by `parseChoice` on the prose path.
 
+**`pick_reason` distinguishes two states that must never share a string.** `NO_REASON_GIVEN` means the
+model chose and simply wasn't asked why — `choiceSchema` has no `reason` field on purpose, so *every*
+successful structured pick arrives without one. `FALLBACK_REASON` means nothing usable came back and the
+reranker's top line was used. Collapsing them (`parsed.reason || FALLBACK_REASON`) reported working picks
+as failures and made the dashboard's one diagnostic actively misleading. The `LLM picks` tile counts the
+difference; rows written before that fix read low and cannot be corrected after the fact.
+
+**`parseChoice` scans balanced braces, not a regex.** `/\{[^{}]*\}/` stops at the first inner brace, so a
+model answer whose reason contained one — `{"choice":2,"reason":"the {vibe} fits"}` — yielded the fragment
+`{vibe}`, failed to parse, and discarded a correct pick. It is also string-aware, so a brace inside a
+quoted value doesn't open a span, and it recurses into wrapper objects.
+
 Known Gemma 4 behaviours the code already absorbs — don't "fix" these by removing the fallbacks:
 - **Schema silently ignored** when thinking is off → prose fallback (`parseChoice`).
 - **JSON wrapped in markdown fences** → `parseChoice` extracts it (tested).

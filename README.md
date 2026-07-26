@@ -71,7 +71,9 @@ subsequent visits don't need the key.
 It gives you:
 
 - **Overview** — totals for posts/replies/originals, 👍/👎 counts and approval rate, average rerank score,
-  runs and failures in the last 24h, corpus size, and a live/dry-run badge.
+  **LLM picks** (what share of replies the model chose, rather than falling back to the reranker's top
+  line — a fallback reply reads fine, so this is the only way to see the pick stage failing), runs and
+  failures in the last 24h, corpus size with a passage-ready badge, and a live/dry-run badge.
 - **Tuning** — edit `matchTopK`, `rerankTopN`, and `snippetMaxChars` and save. Values are stored in KV and
   override `wrangler.jsonc` **without a redeploy**; clear a field to fall back to the deployed default.
 - **Recent runs** — every cron firing and manual trigger with duration, status, and per-run stats, so a failed

@@ -40,6 +40,7 @@ const summary: Summary = {
   lastPostAt: 999_000,
   runs24h: 5,
   failures24h: 1,
+  fallbackPicks: 0,
 };
 
 function post(over: Partial<PostRow> = {}): PostRow {
@@ -112,6 +113,15 @@ describe("renderDashboard", () => {
     expect(partial).toContain("25% passage-ready");
     expect(partial).toContain("seed --force");
     expect(render()).toContain(">passage-ready<"); // fully positioned: no percentage
+  });
+
+  it("shows what share of replies the model actually picked", () => {
+    // A fallback reply reads fine, so a dead pick stage is otherwise invisible.
+    expect(render()).toContain("100%");
+    expect(
+      render({ summary: { ...summary, replies: 4, fallbackPicks: 3 } }),
+    ).toContain("25%");
+    expect(render({ summary: { ...summary, replies: 0 } })).toContain("LLM picks");
   });
 
   it("renders summary metrics", () => {

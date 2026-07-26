@@ -1,4 +1,5 @@
 import { isDryRun, nowSeconds, type Env } from "./env";
+import { FALLBACK_REASON } from "./ai";
 
 // Recording and querying of runs, posts, and feedback for the dashboard.
 // This module owns the `posts` and `runs` tables; nothing else should embed their
@@ -212,6 +213,8 @@ export interface Summary {
   upvotes: number;
   downvotes: number;
   avgRerank: number | null;
+  /** Replies where the LLM produced nothing usable and the reranker's top won. */
+  fallbackPicks: number;
   lastPostAt: number | null;
   runs24h: number;
   failures24h: number;
@@ -228,9 +231,15 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
          SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END)         AS up,
          SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END)        AS down,
          AVG(rerank_score)                                 AS avg_rerank,
-         MAX(created_at)                                   AS last_at
+         MAX(created_at)                                   AS last_at,
+         -- Replies whose line came from the reranker because the model gave no
+         -- usable answer. A high share means the pick stage is not working; it is
+         -- otherwise invisible, since a fallback reply still reads fine.
+         SUM(CASE WHEN kind = 'reply' AND pick_reason = ? THEN 1 ELSE 0 END) AS fallbacks
        FROM posts`,
-    ).first<Record<string, number | null>>(),
+    )
+      .bind(FALLBACK_REASON)
+      .first<Record<string, number | null>>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS failed
        FROM runs WHERE started_at >= ?`,
@@ -246,6 +255,7 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
     upvotes: p?.up ?? 0,
     downvotes: p?.down ?? 0,
     avgRerank: p?.avg_rerank ?? null,
+    fallbackPicks: p?.fallbacks ?? 0,
     lastPostAt: p?.last_at ?? null,
     runs24h: r?.n ?? 0,
     failures24h: r?.failed ?? 0,

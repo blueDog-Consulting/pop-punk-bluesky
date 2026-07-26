@@ -109,6 +109,14 @@ export interface Choice {
 }
 
 /**
+ * The two ways `pick_reason` can carry no model prose. They mean opposite things,
+ * so they must never share a string: one says the model chose and simply wasn't
+ * asked why, the other says it never produced a usable answer at all.
+ */
+export const NO_REASON_GIVEN = "picked (structured output — no reason given)";
+export const FALLBACK_REASON = "fallback: first candidate";
+
+/**
  * Schema for the pick, constraining ONLY the integer choice — deliberately no
  * free-text field.
  *
@@ -176,10 +184,16 @@ export async function pickBestLyric(
   );
 
   let choice = 1;
-  let reason = "fallback: first candidate";
+  let reason = FALLBACK_REASON;
   if (parsed && parsed.choice >= 1 && parsed.choice <= candidates.length) {
     choice = parsed.choice;
-    reason = parsed.reason || reason;
+    // A structured answer arrives with NO reason, because `choiceSchema`
+    // deliberately has no reason field (see its note on the Gemma repetition
+    // hazard). That is a real pick. Falling through to FALLBACK_REASON here
+    // reported the model as having failed when it had done exactly as asked —
+    // the pick was right and only the label was wrong, which made the dashboard
+    // untrustworthy for the one thing it exists to show.
+    reason = parsed.reason || NO_REASON_GIVEN;
   }
 
   return { id: candidates[choice - 1].id, reason };
@@ -244,8 +258,59 @@ function coerceChoice(obj: unknown): Choice | null {
 }
 
 /**
+ * Every balanced top-level {...} span in `text`.
+ *
+ * Brace-counting rather than a regex, and string-aware so a brace inside a quoted
+ * value doesn't open a span. `/\{[^{}]*\}/` cannot express either: it stops at the
+ * first inner brace, so a perfectly good `{"choice":2,"reason":"the {vibe} fits"}`
+ * yielded only the fragment `{vibe}`, failed to parse, and the whole reply fell
+ * back — the model had answered correctly.
+ */
+function jsonObjects(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        out.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
+/** Find a usable choice anywhere in a parsed value, including inside a wrapper. */
+function findChoice(value: unknown): Choice | null {
+  if (!value || typeof value !== "object") return null;
+  const direct = coerceChoice(value);
+  if (direct) return direct;
+  for (const nested of Object.values(value as Record<string, unknown>)) {
+    const found = findChoice(nested);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
  * Extract {"choice": n, "reason": "..."} from a model response, tolerating prose,
- * markdown fences, and reasoning models that emit a <think> trace first.
+ * markdown fences, wrapper objects, and reasoning models that emit a <think> trace.
  *
  * Thinking traces are stripped, then the LAST parseable object wins: a model that
  * reasons out loud may float a tentative pick mid-trace before committing to its
@@ -257,12 +322,9 @@ export function parseChoice(text: string): Choice | null {
     .replace(/<think>[\s\S]*?<\/think>/gi, " ")
     .replace(/<think>[\s\S]*$/i, " ");
 
-  const objects = cleaned.match(/\{[^{}]*\}/g);
-  if (!objects) return null;
-
-  for (const raw of objects.reverse()) {
+  for (const raw of jsonObjects(cleaned).reverse()) {
     try {
-      const parsed = coerceChoice(JSON.parse(raw));
+      const parsed = findChoice(JSON.parse(raw));
       if (parsed) return parsed;
     } catch {
       continue;
