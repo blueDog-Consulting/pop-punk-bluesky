@@ -39,7 +39,7 @@ interface Action {
 }
 
 const ACTIONS = {
-  poll: { cron: "*/10 * * * *", run: (env) => handleMentions(env) },
+  poll: { cron: "*/3 * * * *", run: (env) => handleMentions(env) },
   post: { cron: "0 15 * * *", run: async (env) => ({ lineId: await publishOriginal(env) }) },
   refresh: {
     cron: "0 4 * * 1",
@@ -74,6 +74,11 @@ const isAction = (s: string): s is ActionName => s in ACTIONS;
  */
 const actionFor = (name: ActionName): Action => ACTIONS[name];
 
+/** Every schedule ACTIONS claims. Asserted against wrangler.jsonc in crons.test.ts. */
+export const ACTION_CRONS: string[] = (Object.keys(ACTIONS) as ActionName[])
+  .map((k) => actionFor(k).cron)
+  .filter((c): c is string => c !== undefined);
+
 const jobForCron = (cron: string): ActionName | undefined =>
   (Object.keys(ACTIONS) as ActionName[]).find((k) => actionFor(k).cron === cron);
 
@@ -84,7 +89,16 @@ export default {
     const url = new URL("https://cron.invalid/");
     const kind = jobForCron(event.cron);
     if (!kind) {
-      console.log("cron: unknown schedule", event.cron);
+      // A schedule wrangler fires but ACTIONS doesn't claim. This is a deploy-time
+      // mistake, not a runtime condition — it means that job silently stops running.
+      // Recorded as a failed run so it surfaces on the dashboard instead of only in
+      // logs; `crons.test.ts` is what should catch it first.
+      console.error("cron: unknown schedule", event.cron);
+      ctx.waitUntil(
+        withRun(env, "unknown-cron", "cron", () => {
+          throw new Error(`no ACTION claims the schedule "${event.cron}"`);
+        }).catch(() => {}),
+      );
       return;
     }
     // withRun records the outcome; swallow here so a failure doesn't reject scheduled().
