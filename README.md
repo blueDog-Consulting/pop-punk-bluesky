@@ -311,6 +311,7 @@ know whether the bot is healthy.
 | `LLM picks` well below 100% | The model isn't returning a usable choice, so replies fall back to the reranker's top line. They still read fine, which is why this needs a number. | Try `AI_TEXT_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast` |
 | Same line for similar posts | Shouldn't happen — recently-used lines are filtered out. If it does, the corpus is small or heavily downvoted. | Widen `matchTopK`, or seed more bands |
 | A run shows failed | `Recent runs` carries the error text | — |
+| A run of kind `unknown-cron` | A schedule fires that no action claims — that job is not running | Align `wrangler.jsonc` and `ACTIONS`; `npm test` catches it |
 | Poll duration approaching the cron interval | Overlapping polls can double-reply | Lengthen the interval |
 
 Schema changes need `./scripts/cf.sh schema` (migrations then `schema.sql`); it is

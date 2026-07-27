@@ -137,6 +137,24 @@ pathology, slightly cheaper).
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
 | `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / backfill) |
 
+## Test map
+
+Most suites test the module beside them and need no explanation. These do not — each
+asserts something that spans files, so it can be broken by an edit that never opens
+it. If one fails, the invariant is the thing to read, not the assertion.
+
+| Suite | Guards | Broken by |
+| --- | --- | --- |
+| `crons.test.ts` | `wrangler.jsonc` `triggers.crons` == the schedules `ACTIONS` claims | Changing a cron in one file. The poll silently stopped running for days this way |
+| `schema.test.ts` | Every exported SQL string parses against the real `schema.sql` | Valid JS emitting invalid SQL — the mocked-D1 suites cannot see it |
+| `scripts/test-migrations.sh` | Fresh / pre-passage / pre-ledger / re-run databases converge on one schema, using the **real** `run_migrations` sourced out of `cf.sh` | A migration that isn't idempotent; a `cf.sh` helper that stops being defined |
+| `env.test.ts` | `DRY_RUN` goes live only for the exact string `"false"` | Loosening the comparison — this is the switch between logging and posting publicly |
+| `index.test.ts` | The auth gate fails closed; `/run/<junk>` 404s before opening a run row | Reordering validation past `withRun` |
+| `analytics.test.ts` | Every analytics write swallows its own failure | Removing `bestEffort` from a write — `recordPost` throwing costs a duplicate public reply |
+
+The rest (`ai`, `match`, `replies`, `dashboard`, `settings`, `bluesky`, `corpus`,
+`fetch`, `rerank`) are ordinary unit tests over their own module.
+
 ## Commands
 
 ```bash
@@ -243,7 +261,8 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   so the job silently stops while the Worker still reports healthy. That is not hypothetical: the poll
   interval was changed in `wrangler.jsonc` alone and the bot stopped replying to every mention. If you change
   a schedule, change both. An action may own several (`crons: string[]`) — the original post runs twice a
-  day — so adding a firing time does not mean adding a registry entry.
+  day — so adding a firing time does not mean adding a registry entry. A schedule nothing claims records a
+  failed run under the kind `unknown-cron`, so the drift is visible on the dashboard rather than only in logs.
 - **`ACTIONS` in `index.ts` is the one registry of what this Worker can be asked to do.** Cron entries carry
   a `cron`; actions taking query params take a `URL`. Both go through `withRun`, so run accounting can't
   drift. `/run/<name>` is validated against the registry **before** `withRun` opens a row — an unchecked
@@ -257,6 +276,10 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   Anything the browser needs should be computed server-side or emitted from the server's own constant.
 - **Escape everything rendered.** Post text and handles are attacker-controlled (anyone can @mention the bot).
   All dashboard interpolation goes through `esc()`.
+- **`songWrite` is why the seeder and the repair job can't drift.** `buildCorpus` and `backfillPositions`
+  both write a song's lines through it, because they must produce byte-identical rows — see the `lineId`
+  contract below. Copies of that mapping is how the repair would start inserting duplicates instead of
+  updating in place.
 - **`lineId` is a persisted-data contract.** Its output keys the Vectorize index, `posts.line_id` (which is what
   makes a thumbs-down retire a line), and the `recent:<id>` KV flags. Changing the hash orphans all of them, so
   it is pinned by a **golden test** in `src/lyrics/corpus.test.ts` — fix the code, never the expectation. The
