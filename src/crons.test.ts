@@ -27,6 +27,12 @@ describe("cron wiring", () => {
     expect([...wranglerCrons()].sort()).toEqual([...ACTION_CRONS].sort());
   });
 
+  it("lets one action own several schedules", () => {
+    // The original post runs twice a day; a one-string-per-action registry would
+    // have forced a duplicate entry per firing.
+    expect(ACTION_CRONS.filter((c) => c.startsWith("0 15") || c.startsWith("0 21"))).toHaveLength(2);
+  });
+
   it("gives every schedule a distinct owner", () => {
     // Two actions on one string would make the winner depend on key order.
     expect(new Set(ACTION_CRONS).size).toBe(ACTION_CRONS.length);

@@ -344,13 +344,61 @@ export async function countPosts(env: Env, f: PostFilter = {}): Promise<number> 
   return row?.n ?? 0;
 }
 
-export async function listRuns(env: Env, limit = 20): Promise<RunRow[]> {
+export interface RunFilter {
+  /** An ACTIONS name, or any manual `/run/<x>`; free-form because both feed it. */
+  kind?: string;
+  /** true = succeeded, false = failed. Unfinished runs have ok NULL and are neither. */
+  ok?: boolean;
+}
+
+export function parseRunFilter(url: URL): RunFilter {
+  const status = url.searchParams.get("run");
+  return {
+    kind: url.searchParams.get("runKind") || undefined,
+    ok: status === "ok" ? true : status === "failed" ? false : undefined,
+  };
+}
+
+/** Inverse of parseRunFilter — the pair keeps the param names in one place. */
+export function runFilterToQuery(f: RunFilter): URLSearchParams {
+  const q = new URLSearchParams();
+  if (f.kind) q.set("runKind", f.kind);
+  if (f.ok !== undefined) q.set("run", f.ok ? "ok" : "failed");
+  return q;
+}
+
+export const isRunFiltered = (f: RunFilter): boolean =>
+  f.kind !== undefined || f.ok !== undefined;
+
+export async function listRuns(env: Env, limit = 20, filter: RunFilter = {}): Promise<RunRow[]> {
+  const where: string[] = [];
+  const binds: unknown[] = [];
+  if (filter.kind) {
+    where.push("kind = ?");
+    binds.push(filter.kind);
+  }
+  if (filter.ok !== undefined) {
+    // `ok IS NOT NULL` matters: a run still in flight is neither a success nor a
+    // failure, and counting it as failed would make every in-progress poll look bad.
+    where.push("ok IS NOT NULL AND ok = ?");
+    binds.push(filter.ok ? 1 : 0);
+  }
   const res = await env.DB.prepare(
-    `SELECT * FROM runs ORDER BY started_at DESC, id DESC LIMIT ?`,
+    `SELECT * FROM runs
+     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+     ORDER BY started_at DESC, id DESC LIMIT ?`,
   )
-    .bind(Math.min(Math.max(limit, 1), 100))
+    .bind(...binds, Math.min(Math.max(limit, 1), 100))
     .all<RunRow>();
   return res.results ?? [];
+}
+
+/** Distinct run kinds actually present, so the filter offers only real options. */
+export async function runKinds(env: Env): Promise<string[]> {
+  const res = await env.DB.prepare(
+    `SELECT DISTINCT kind FROM runs ORDER BY kind`,
+  ).all<{ kind: string }>();
+  return (res.results ?? []).map((r) => r.kind);
 }
 
 /**

@@ -5,8 +5,11 @@ import {
   isFiltered,
   isVote,
   listPosts,
+  listRuns,
   parsePostFilter,
+  parseRunFilter,
   recordPost,
+  runFilterToQuery,
   setVote,
   withRun,
 } from "./analytics";
@@ -234,5 +237,52 @@ describe("analytics never breaks the work", () => {
         throw new Error("the actual job failed");
       }),
     ).rejects.toThrow("the actual job failed");
+  });
+});
+
+describe("run filtering", () => {
+  it("round-trips through parse and toQuery", () => {
+    for (const f of [{}, { kind: "poll" }, { ok: true }, { kind: "post", ok: false }]) {
+      const url = new URL(`https://x/dashboard?${runFilterToQuery(f)}`);
+      expect(parseRunFilter(url)).toEqual(f);
+    }
+  });
+
+  it("ignores an unknown outcome rather than filtering everything out", () => {
+    expect(parseRunFilter(new URL("https://x/dashboard?run=maybe"))).toEqual({
+      kind: undefined,
+      ok: undefined,
+    });
+  });
+
+  it("treats an unfinished run as neither succeeded nor failed", async () => {
+    // ok is NULL until finishRun lands. Without the IS NOT NULL guard, SQLite's
+    // NULL = 0 comparison would be neither true nor false — but the guard also
+    // documents that an in-flight poll is not a failure.
+    const calls: Array<{ sql: string; binds: unknown[] }> = [];
+    const env = {
+      DB: {
+        prepare: (sql: string) => ({
+          bind: (...binds: unknown[]) => ({ all: async () => (calls.push({ sql, binds }), { results: [] }) }),
+        }),
+      },
+    } as unknown as Env;
+
+    await listRuns(env, 20, { ok: false });
+    expect(calls[0].sql).toContain("ok IS NOT NULL AND ok = ?");
+    expect(calls[0].binds).toEqual([0, 20]);
+  });
+
+  it("applies no WHERE clause when unfiltered", async () => {
+    const calls: string[] = [];
+    const env = {
+      DB: {
+        prepare: (sql: string) => ({
+          bind: () => ({ all: async () => (calls.push(sql), { results: [] }) }),
+        }),
+      },
+    } as unknown as Env;
+    await listRuns(env, 20);
+    expect(calls[0]).not.toContain("WHERE");
   });
 });

@@ -242,7 +242,8 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   agree.** Nothing at runtime notices a mismatch — `jobForCron` returns undefined and `scheduled()` returns —
   so the job silently stops while the Worker still reports healthy. That is not hypothetical: the poll
   interval was changed in `wrangler.jsonc` alone and the bot stopped replying to every mention. If you change
-  a schedule, change both.
+  a schedule, change both. An action may own several (`crons: string[]`) — the original post runs twice a
+  day — so adding a firing time does not mean adding a registry entry.
 - **`ACTIONS` in `index.ts` is the one registry of what this Worker can be asked to do.** Cron entries carry
   a `cron`; actions taking query params take a `URL`. Both go through `withRun`, so run accounting can't
   drift. `/run/<name>` is validated against the registry **before** `withRun` opens a row — an unchecked

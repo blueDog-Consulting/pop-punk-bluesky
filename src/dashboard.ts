@@ -1,8 +1,10 @@
 import {
   isFiltered,
+  isRunFiltered,
   postFilterToQuery,
   type PostFilter,
   type PostRow,
+  type RunFilter,
   type RunRow,
   type Summary,
 } from "./analytics";
@@ -53,6 +55,9 @@ export interface DashboardData {
   summary: Summary;
   posts: PostRow[];
   runs: RunRow[];
+  runFilter: RunFilter;
+  /** Kinds present in the data, so the filter can't offer one with no rows. */
+  runKinds: string[];
   settings: Settings;
   overridden: SettingKey[];
   bands: Array<{ band: string; posts: number; up: number; down: number }>;
@@ -85,6 +90,23 @@ function select(name: string, current: string, opts: Array<[string, string]>): s
     )
     .join("");
   return `<select name="${esc(name)}">${options}</select>`;
+}
+
+/**
+ * Hidden inputs carrying the post filter through a runs-filter submit.
+ * Both filters share one query string, so a GET form would otherwise drop
+ * whichever set of params it doesn't render.
+ */
+function preserved(f: PostFilter): string {
+  return [...postFilterToQuery(f)]
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+    .join("");
+}
+
+/** The current URL minus the run-filter params — same reason as `preserved`. */
+function clearRuns(f: PostFilter): string {
+  const q = postFilterToQuery(f);
+  return q.toString() ? `/dashboard?${q}` : "/dashboard";
 }
 
 function card(value: string, label: string, title?: string): string {
@@ -481,6 +503,24 @@ ${STYLES}
 
   <section class="panel">
     <h2>Recent runs</h2>
+    <form class="filters" method="get">
+      ${preserved(d.filter)}
+      ${select("runKind", d.runFilter.kind ?? "", [
+        ["", "All jobs"],
+        ...d.runKinds.map((k) => [k, k] as [string, string]),
+      ])}
+      ${select("run", d.runFilter.ok === undefined ? "" : d.runFilter.ok ? "ok" : "failed", [
+        ["", "Any outcome"],
+        ["ok", "Succeeded"],
+        ["failed", "Failed"],
+      ])}
+      <button class="primary" type="submit">Filter</button>
+      ${
+        isRunFiltered(d.runFilter)
+          ? `<a class="sub" href="${esc(clearRuns(d.filter))}">clear</a>`
+          : ""
+      }
+    </form>
     <div class="scroll">
       <table>
         ${headRow(RUN_COLS)}

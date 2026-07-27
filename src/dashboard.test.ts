@@ -86,6 +86,8 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     summary,
     posts: [post()],
     runs: [run],
+    runFilter: {},
+    runKinds: ["poll", "post", "refresh"],
     settings: {
       matchTopK: 25,
       rerankTopN: 4,
@@ -185,6 +187,25 @@ describe("renderDashboard", () => {
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&lt;img src=x");
     expect(html).toContain("a&lt;b");
+  });
+
+  it("filters recent runs by job and outcome, keeping the post filter intact", () => {
+    const html = render({
+      runFilter: { kind: "poll", ok: false },
+      filter: { search: "summer" },
+    });
+    // Both filters share one query string, so the runs form has to carry the
+    // post filter forward or submitting it would silently drop the search.
+    expect(html).toMatch(/name="runKind"[\s\S]*?<option value="poll" selected/);
+    expect(html).toMatch(/name="run"[\s\S]*?<option value="failed" selected/);
+    expect(html).toContain('<input type="hidden" name="q" value="summer">');
+    expect(html).toContain(">clear<");
+  });
+
+  it("offers only job kinds that actually have runs", () => {
+    const html = render({ runKinds: ["poll"] });
+    expect(html).toContain('<option value="poll"');
+    expect(html).not.toContain('<option value="refresh"');
   });
 
   it("shows empty states", () => {

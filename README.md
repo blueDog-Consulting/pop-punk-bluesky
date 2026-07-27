@@ -80,7 +80,8 @@ It gives you:
   clear a field to fall back to the deployed default. `lineMaxChars` is the exception — it only affects
   corpus harvesting, so it does nothing until the corpus is rebuilt.
 - **Recent runs** — every cron firing and manual trigger with duration, status, and per-run stats, so a failed
-  poll is visible instead of buried in logs.
+  poll is visible instead of buried in logs. Filterable by job and by outcome; the job list offers only kinds
+  that actually have runs, and an unfinished run counts as neither succeeded nor failed.
 - **Bands by reception** — which bands' lines actually land, ranked by net votes.
 - **Posts & replies** — every post the bot composed (including dry-run ones), searchable and filterable by
   kind and vote, showing the source line, both match scores, the LLM's stated reason, the post it replied to,
@@ -319,7 +320,9 @@ safe to re-run and tracks what it has applied.
 
 Tune in `wrangler.jsonc` without code changes:
 
-- **`triggers.crons`** — poll interval, post time, corpus-refresh schedule. Idle polls
+- **`triggers.crons`** — poll interval, post times, corpus-refresh schedule. Original posts go out twice a
+  day (15:00 and 21:00 UTC — late morning and mid-afternoon in US timezones). One action can own several
+  schedules; change them in `wrangler.jsonc` **and** `ACTIONS`, which `crons.test.ts` keeps in step. Idle polls
   cost almost nothing (no KV writes, no AI), so the limit isn't resources: cron runs
   are not serialized, and a poll that outlives its interval races a second one onto
   the same mentions. Keep the interval longer than a busy poll takes — `*/5` is a

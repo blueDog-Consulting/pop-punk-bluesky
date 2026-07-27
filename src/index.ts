@@ -15,6 +15,8 @@ import {
   listPosts,
   listRuns,
   parsePostFilter,
+  parseRunFilter,
+  runKinds,
   setVote,
   withRun,
 } from "./analytics";
@@ -33,16 +35,27 @@ const PAGE_SIZE = 25;
  * validated against it before any run row is opened.
  */
 interface Action {
-  /** Set when a cron fires this action too; must match wrangler.jsonc triggers.crons. */
-  cron?: string;
+  /**
+   * Schedules that fire this action; must match wrangler.jsonc triggers.crons,
+   * which `crons.test.ts` asserts. A list because one job can run at several times
+   * of day — the original post does — and a single string would have forced a
+   * duplicate registry entry per firing.
+   */
+  crons?: string[];
   run: (env: Env, url: URL) => Promise<unknown>;
 }
 
 const ACTIONS = {
-  poll: { cron: "*/3 * * * *", run: (env) => handleMentions(env) },
-  post: { cron: "0 15 * * *", run: async (env) => ({ lineId: await publishOriginal(env) }) },
+  poll: { crons: ["*/3 * * * *"], run: (env) => handleMentions(env) },
+  // Twice a day. Times are UTC: 15:00 is late morning and 21:00 mid-afternoon in
+  // US timezones (10:00/16:00 CDT, 11:00/17:00 EDT, 08:00/14:00 PDT). Adjust both
+  // here and in wrangler.jsonc — they are matched by exact string.
+  post: {
+    crons: ["0 15 * * *", "0 21 * * *"],
+    run: async (env) => ({ lineId: await publishOriginal(env) }),
+  },
   refresh: {
-    cron: "0 4 * * 1",
+    crons: ["0 4 * * 1"],
     run: async (env) => ({
       ...(await buildCorpus(env, nowSeconds())),
       embedded: await embedPending(env),
@@ -75,12 +88,12 @@ const isAction = (s: string): s is ActionName => s in ACTIONS;
 const actionFor = (name: ActionName): Action => ACTIONS[name];
 
 /** Every schedule ACTIONS claims. Asserted against wrangler.jsonc in crons.test.ts. */
-export const ACTION_CRONS: string[] = (Object.keys(ACTIONS) as ActionName[])
-  .map((k) => actionFor(k).cron)
-  .filter((c): c is string => c !== undefined);
+export const ACTION_CRONS: string[] = (Object.keys(ACTIONS) as ActionName[]).flatMap(
+  (k) => actionFor(k).crons ?? [],
+);
 
 const jobForCron = (cron: string): ActionName | undefined =>
-  (Object.keys(ACTIONS) as ActionName[]).find((k) => actionFor(k).cron === cron);
+  (Object.keys(ACTIONS) as ActionName[]).find((k) => actionFor(k).crons?.includes(cron));
 
 export default {
   // ---- Scheduled (cron) entry ------------------------------------------------
@@ -155,15 +168,17 @@ export default {
 async function dashboard(env: Env, url: URL): Promise<Response> {
   const now = nowSeconds();
   const filter = parsePostFilter(url);
+  const runFilter = parseRunFilter(url);
   const page = Math.max(1, intParam(url, "page") ?? 1);
 
-  const [summary, posts, runs, resolved, bands, corpus, filtered] = await Promise.all([
+  const [summary, posts, runs, resolved, bands, corpus, kinds, filtered] = await Promise.all([
     getSummary(env, now),
     listPosts(env, { ...filter, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
-    listRuns(env, 20),
+    listRuns(env, 20, runFilter),
     resolveSettings(env),
     bandLeaderboard(env, 10),
     countLyricLines(env),
+    runKinds(env),
     // Unfiltered, the total is exactly what getSummary already counted — no need
     // for a second full scan of `posts`. Filtered, it belongs in this batch rather
     // than serialized behind it.
@@ -175,6 +190,8 @@ async function dashboard(env: Env, url: URL): Promise<Response> {
     summary,
     posts,
     runs,
+    runFilter,
+    runKinds: kinds,
     settings: resolved.settings,
     overridden: resolved.overridden,
     bands,
