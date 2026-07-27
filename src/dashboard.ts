@@ -334,7 +334,7 @@ document.getElementById('reply-to').addEventListener('submit', async (ev) => {
     const res = await fetch('/api/reply-to', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, force: document.getElementById('reply-force').checked }),
     });
     const j = await res.json();
     if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
@@ -342,8 +342,14 @@ document.getElementById('reply-to').addEventListener('submit', async (ev) => {
     if (!j.replied) {
       const why = { empty: 'the post had no usable text',
                     unsafe: 'the post tripped the safety filter',
-                    'no-match': 'no lyric line matched (is the corpus embedded?)' }[j.reason] || j.reason;
-      out.innerHTML = '<strong>No reply sent</strong> — ' + esc(why) +
+                    'no-match': 'no lyric line matched (is the corpus embedded?)',
+                    'already-answered': 'the bot has already replied to this post' }[j.reason] || j.reason;
+      // "already answered" is the one refusal with a deliberate override, so say so
+      // here rather than leaving the reader to find the checkbox above.
+      const again = j.reason === 'already-answered'
+        ? ' Tick <em>reply again</em> to post a second reply anyway.'
+        : '';
+      out.innerHTML = '<strong>No reply sent</strong> — ' + esc(why) + again +
         '<div class="box sub">@' + esc(j.target.author) + ': ' + esc(j.target.text) + '</div>';
     } else {
       out.innerHTML = '<strong>' + (j.dryRun ? 'Composed (dry run — not published)' : 'Replied') +
@@ -514,6 +520,9 @@ ${STYLES}
              placeholder="https://bsky.app/profile/someone.bsky.social/post/3k2a…">
       <button class="primary" type="submit">Compose reply</button>
     </form>
+    <label class="sub" style="display:block;margin-top:8px">
+      <input type="checkbox" id="reply-force"> reply again even if this post was already answered
+    </label>
     <p class="sub" style="margin:10px 0 0">
       Runs the same pipeline a mention would: match → rerank → pick → reply.
       ${

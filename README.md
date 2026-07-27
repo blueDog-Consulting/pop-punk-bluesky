@@ -105,6 +105,11 @@ curl -s -X POST "$URL/api/reply-to?key=$KEY" \
   -d '{"url":"https://bsky.app/profile/someone.bsky.social/post/3k2a…"}'
 ```
 
+The bot answers a given post once. Asking again returns
+`{"replied": false, "reason": "already-answered"}` rather than publishing a second
+reply — pass `"force": true` (or tick **reply again** in the panel) when a repeat is
+what you actually want.
+
 Replying to a post that is itself a reply threads under the original root, not
 under the post you pasted.
 
@@ -279,7 +284,7 @@ Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 | `GET\|POST /api/settings` | Read or update tuning values |
 | `GET /api/posts[?q=&limit=&offset=]` | Post list as JSON |
 | `GET /api/summary` | Summary metrics as JSON |
-| `POST /api/reply-to` | `{ url }` — reply to a specific post now |
+| `POST /api/reply-to` | `{ url, force? }` — reply to a specific post now |
 
 ## Scripts
 

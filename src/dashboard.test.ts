@@ -213,6 +213,15 @@ describe("reply-to panel", () => {
     expect(html).toContain("/api/reply-to");
   });
 
+  it("offers the force override, since the bot answers a post only once", () => {
+    // A refusal the operator cannot act on is a dead end; the checkbox is the
+    // documented way to ask for a deliberate repeat.
+    const html = render();
+    expect(html).toContain('id="reply-force"');
+    expect(html).toContain("reply again");
+    expect(html).toContain("already replied to this post");
+  });
+
   it("warns that a live reply is real, and that a dry run is not", () => {
     expect(render({ dryRun: false })).toContain("will publish a real reply");
     expect(render({ dryRun: true })).toContain("without publishing it");
