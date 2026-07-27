@@ -72,16 +72,28 @@ d.execute(
 d.commit()
 PY
 
-# The real functions, lifted out of cf.sh verbatim.
+# Source cf.sh for the real thing. It returns early when sourced, so this defines
+# every helper without running a command — and, unlike picking functions out with
+# sed, it cannot go stale when one of them gains a new dependency.
+# shellcheck disable=SC1091
+. scripts/cf.sh
+
+# Then override only what must not touch the network or the real account.
+D1_NAME=db
+wr() { shift 2; python3 "$WORK/wrangler.py" "$DB" "$@"; }
 info() { printf '    ==> %s\n' "$*"; }
 ok()   { printf '    ok  %s\n' "$*"; }
 die()  { printf 'error %s\n' "$*" >&2; exit 1; }
-D1_NAME=db
-wr() { shift 2; python3 "$WORK/wrangler.py" "$DB" "$@"; }
-eval "$(sed -n '/^readonly SQ=/p
-                /^d1_query()/,/^}/p
-                /^run_migrations()/,/^}/p
-                /^record_migration()/,/^}/p' scripts/cf.sh)"
+
+# The harness is only meaningful if the functions under test are real. A missing one
+# used to surface as `command not found` swallowed by a `|| true`, which made the
+# suite report success while exercising nothing.
+for fn in run_migrations record_migration d1_query node_json; do
+  declare -F "$fn" >/dev/null || {
+    echo "FAIL: $fn is not defined after sourcing cf.sh" >&2
+    exit 1
+  }
+done
 
 # What `cf.sh schema` does: migrations first, then schema.sql.
 apply() {

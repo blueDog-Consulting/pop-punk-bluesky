@@ -214,6 +214,12 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   D1 and `bash -n` only checks syntax — so the test sources the **real** `run_migrations` out of `cf.sh` and
   runs it against real SQLite. It asserts a fresh, a pre-passage, a pre-ledger and a re-run database all
   converge on one schema. `cf.sh deploy` gates on it.
+- **`cf.sh` returns early when sourced, so the harness gets the real functions.** It used to `sed` individual
+  functions out, which broke the moment one of them called a helper that wasn't on the list — and broke
+  *silently*, because `d1_query`'s `|| true` turned `command not found` into an empty answer, so every
+  migration took the error-tolerant branch and the suite reported success while testing nothing. The harness
+  now asserts each function it needs is actually defined. Keep the sourced-vs-executed guard at the bottom of
+  `cf.sh` intact.
 - **`formatSnippet` and `fetchLines` take `maxChars` as a required argument.** No default — a default would
   silently disable the copyright cap for any caller that forgot it.
 - **Analytics must never break the work.** Every write in `analytics.ts` goes through `bestEffort()` — the

@@ -513,6 +513,14 @@ EOF
 }
 
 # ---- arg parsing ------------------------------------------------------------
+#
+# Guarded so this file can be sourced for its functions without running anything.
+# scripts/test-migrations.sh does exactly that, to exercise the REAL run_migrations
+# rather than a retyped copy — it used to sed out individual functions, which broke
+# silently the moment one of them started calling a helper that wasn't on the list.
+if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+  return 0
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
