@@ -173,6 +173,17 @@ explicit API token + account id and confirms the target first. Real tokens live 
 `.dev.vars` (git-ignored, one file per account as `.dev.vars.<profile>`) — never
 read, echo, or commit them.
 
+**The KV namespace binding is an identity boundary, not just storage.** KV holds the
+cached Bluesky session, and `createAgent` resumes it *before* ever consulting
+`BLUESKY_HANDLE` — login only happens when no valid session is cached. So a Worker
+bound to another bot's namespace posts under that bot's handle, with correct secrets
+and no error anywhere. This is not hypothetical: the account now hosts a second bot
+(`jerdog/bluesky-grunge-bot`, same codebase, different genre), and `kv_id_for`
+matching namespace titles by the `-STATE` suffix handed that bot *this* one's
+namespace, so it replied as this account. `kv_id_for` now requires an exact
+`<worker-name>-<binding>` title, and `cf.sh deploy` calls `assert_kv_binding` to
+refuse a config whose KV id belongs to a different Worker. Keep both.
+
 Always run `npm test` and `npm run typecheck` before committing; both must pass.
 
 ## Conventions
