@@ -177,12 +177,23 @@ read, echo, or commit them.
 cached Bluesky session, and `createAgent` resumes it *before* ever consulting
 `BLUESKY_HANDLE` — login only happens when no valid session is cached. So a Worker
 bound to another bot's namespace posts under that bot's handle, with correct secrets
-and no error anywhere. This is not hypothetical: the account now hosts a second bot
-(`jerdog/bluesky-grunge-bot`, same codebase, different genre), and `kv_id_for`
-matching namespace titles by the `-STATE` suffix handed that bot *this* one's
-namespace, so it replied as this account. `kv_id_for` now requires an exact
-`<worker-name>-<binding>` title, and `cf.sh deploy` calls `assert_kv_binding` to
-refuse a config whose KV id belongs to a different Worker. Keep both.
+and no error anywhere.
+
+This is not hypothetical. The account now hosts a second bot
+(`jerdog/bluesky-grunge-bot`, same codebase, different genre), and it replied as
+*this* account. The cause is that `wrangler kv namespace create <arg>` titles the
+namespace literally `<arg>` — v4 adds no worker-name prefix
+(`title = ${env}${namespace}${preview}`). `cf.sh` passed the bare binding, so this
+bot's namespace is titled just `STATE`; the grunge bot's create then failed as a
+duplicate and its lookup resolved `STATE` to this bot's namespace.
+
+So namespace titles are now qualified as `<worker-name>-<binding>`, created and
+looked up under that exact title. `provision` migrates a legacy bare-titled
+namespace by **renaming** it (the id, and therefore the session, cursor and every
+`handled:` flag, survive) — but only when this config already points at that id,
+so the other repo can't rename a namespace it doesn't own. `cf.sh deploy` calls
+`assert_kv_binding`, which refuses a config whose KV id resolves to a different
+Worker's title. Keep all of it.
 
 Always run `npm test` and `npm run typecheck` before committing; both must pass.
 
