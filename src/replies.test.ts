@@ -74,7 +74,7 @@ describe("idle-poll cost", () => {
 
     const stats = await handleMentions(env);
 
-    expect(stats).toEqual({ scanned: 0, answered: 0 });
+    expect(stats).toEqual({ scanned: 0, answered: 0, errored: 0 });
     expect(writes).toEqual([]); // Bluesky returns a cursor every call; unchanged = no write
   });
 
@@ -85,6 +85,83 @@ describe("idle-poll cost", () => {
     await handleMentions(env);
 
     expect(writes).toEqual(["bsky:notif_cursor"]);
+  });
+});
+
+describe("mention isolation", () => {
+  it("a throwing mention doesn't block the ones behind it or strand the cursor", async () => {
+    // A poisoned mention (model runaway, transient API failure) must cost only
+    // itself — not every mention behind it in the batch, and not every poll after,
+    // which is what happened while the loop let one throw abort the whole run.
+    const mention = (uri: string) => ({
+      uri,
+      cid: "c",
+      reason: "mention" as const,
+      authorHandle: "someone.bsky.social",
+      authorDid: "did:plc:x",
+      text: "what's a good song?",
+      root: { uri, cid: "c" },
+      parent: { uri, cid: "c" },
+    });
+
+    const writes: string[] = [];
+    const env = {
+      STATE: {
+        get: async (k: string) => (k === "bsky:notif_cursor" ? "CUR" : null),
+        put: async (k: string) => {
+          writes.push(k);
+        },
+      },
+      DB: {
+        prepare: () => ({
+          bind() {
+            return this;
+          },
+          all: async () => ({ results: [] }),
+          first: async () => null,
+          run: async () => ({}),
+        }),
+      },
+      // First embed call (for the first mention) fails; every call after succeeds
+      // with a single vector hit, so the second mention's pick short-circuits.
+      AI: {
+        run: (() => {
+          let calls = 0;
+          return async () => {
+            calls++;
+            if (calls === 1) throw new Error("model error");
+            return { data: [[0.1]] };
+          };
+        })(),
+      },
+      LYRICS_INDEX: {
+        query: async () => ({
+          matches: [{ id: "L1", score: 0.9, metadata: { line: "a line", band: "B", song: "S" } }],
+        }),
+      },
+      BLUESKY_HANDLE: "bot.bsky.social",
+      MATCH_TOP_K: "25",
+      RERANK_TOP_N: "4",
+      SNIPPET_MAX_CHARS: "260",
+      PASSAGE_MAX_LINES: "8",
+      LINE_MAX_CHARS: "150",
+    } as unknown as Env;
+
+    vi.spyOn(bluesky, "listMentions").mockResolvedValue({
+      mentions: [mention("at://m1"), mention("at://m2")],
+      cursor: "NEXT",
+    });
+    vi.spyOn(bluesky, "reply").mockResolvedValue({ uri: "at://reply", cid: "r" });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const stats = await handleMentions(env);
+
+    expect(stats).toEqual({ scanned: 2, answered: 1, errored: 1 });
+    // Both get marked handled — the failing one so it isn't retried forever ahead
+    // of future mentions — and the cursor still advances past the batch.
+    expect(writes).toContain("handled:at://m1");
+    expect(writes).toContain("handled:at://m2");
+    expect(writes).toContain("bsky:notif_cursor");
   });
 });
 
