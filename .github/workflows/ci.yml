@@ -6,8 +6,8 @@ on:
   pull_request:
 
 # Nothing here touches Cloudflare or Bluesky: no secrets are needed, and none
-# should be added. Deploys happen elsewhere: Cloudflare Workers Builds deploys each
-# merge to main, and ./scripts/cf.sh deploys from a local machine.
+# should be added. Deploys happen elsewhere: each merge to main deploys
+# automatically, and ./scripts/cf.sh deploys from a local machine.
 permissions:
   contents: read
 

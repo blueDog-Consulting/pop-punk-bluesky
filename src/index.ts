@@ -71,8 +71,8 @@ const ACTIONS = {
       }),
   },
   // Daily, on its own schedule, because the weekly refresh can harvest more lines
-  // than its single 2,000-line pass embeds: the leftovers piled up to 40k lines that
-  // no reply could ever match. An empty queue costs two small D1 queries.
+  // than its single 2,000-line pass embeds: the leftovers would pile up as
+  // lines that no reply could ever match. An empty queue costs two small D1 queries.
   embed: {
     crons: ["0 5 * * *"],
     run: async (env, url) => ({

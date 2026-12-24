@@ -8,9 +8,8 @@ import { ACTION_CRONS } from "./index";
  *
  * Nothing at runtime notices when they disagree. `jobForCron` just returns
  * undefined and `scheduled()` logs and returns, so the job stops running while the
- * Worker still reports healthy. That is not hypothetical: the poll interval was
- * changed in `wrangler.jsonc` alone, and the bot quietly stopped replying to every
- * mention until this test was written.
+ * Worker still reports healthy. Changing the poll interval in
+ * `wrangler.jsonc` alone would stop every reply.
  *
  * So the coupling is asserted here rather than trusted. `cf.sh deploy` runs the
  * suite, which makes a drifted schedule a failed deploy instead of a silent outage.

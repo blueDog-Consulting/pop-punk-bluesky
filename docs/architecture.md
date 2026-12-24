@@ -259,21 +259,21 @@ and song, so replies are matched without reading the line from D1.
 ```mermaid
 flowchart TD
   req["Request to the Worker"] --> path{"Path?"}
-  path -->|"/run/*"| bypass["Access: bypassed<br/>so cf.sh can call it"]
-  path -->|"anything else"| signin["Access: owner's<br/>email only"]
-  bypass --> key{"?key= or cookie matches<br/>MANUAL_TRIGGER_KEY?"}
+  path -->|"/run/*"| key{"?key= or cookie matches<br/>MANUAL_TRIGGER_KEY?"}
   key -->|no| deny["401"]
   key -->|yes| run["Run the action"]
-  signin --> route{"Route?"}
-  route -->|"/dashboard"| cookie["Set the session cookie,<br/>show the page"]
-  route -->|"/api/*"| key2{"Cookie or<br/>key valid?"}
-  route -->|"/health"| health["Status, no key needed"]
+  path -->|"/dashboard"| dash{"Access sign-in, or<br/>cookie or key valid?"}
+  dash -->|no| deny
+  dash -->|yes| cookie["Set the session cookie,<br/>show the page"]
+  path -->|"/api/*"| key2{"Cookie or<br/>key valid?"}
+  path -->|"/health"| health["Status, no key needed"]
   key2 -->|no| deny
   key2 -->|yes| api["Vote, settings, reply-to"]
 ```
 
-The Access rules live in Cloudflare Zero Trust, not in this repo. `MANUAL_TRIGGER_KEY` is the only guard on
-`/run/*`, and `/run/post` publishes publicly. Crons do not go through Access.
+This is what the code checks. [Cloudflare Access](make-your-own.md#7-lock-down-the-dashboard) can add a sign-in
+in front, but its rules live in Zero Trust, not in this repo. Keep `MANUAL_TRIGGER_KEY` long and private:
+`/run/post` publishes publicly. Crons do not go through Access.
 
 ## From a change to the live bot
 
@@ -285,10 +285,10 @@ flowchart LR
   mig -->|yes| schema["First, from your machine:<br/>./scripts/cf.sh schema"]
   mig -->|no| merge["Merge to main"]
   schema --> merge
-  merge --> build["Cloudflare Workers Builds:<br/>typecheck and tests"]
+  merge --> build["Automatic deploy:<br/>typecheck and tests"]
   build -->|pass| live["Deployed: live bot"]
   build -->|fail| old["Previous version<br/>keeps running"]
 ```
 
-There is no staging, so **a merge to `main` changes what the public account does**. Workers Builds does not run
-migrations. `./scripts/cf.sh deploy` still deploys from your own machine.
+There is no staging, so **a merge to `main` changes what the public account does**. The automatic deploy does not
+run migrations. `./scripts/cf.sh deploy` still deploys from your own machine.

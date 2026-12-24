@@ -87,9 +87,9 @@ text. The variable keeps its old name because it is recorded on every row as `te
 - **A choice question takes 2 to 255 options**, so a lone candidate skips the call.
 - **`FALLBACK_REASON` must only ever mean "the model gave no usable answer".** `getSummary` counts replies by
   that exact string, and only for the configured model, so a model switch starts the figure afresh.
-- **Test against a captured live response, not an assumed one.** The previous model (Gemma 4) answered in
-  `choices[0].message.content`, which the parser never read. Its tests used a different shape and passed while
-  every live pick was discarded, up to December 2026.
+- **Test against a captured live response, not an assumed one.** Models differ in where the answer sits
+  (Gemma 4 uses `choices[0].message.content`). A test built on the wrong shape passes while every live pick is
+  discarded.
 
 ## Module map
 
@@ -143,10 +143,9 @@ npm run dev       # wrangler dev (local D1/Vectorize/KV)
 npm run deploy    # ./scripts/cf.sh deploy
 ```
 
-**Never invoke `wrangler` directly for anything that touches a remote account.** The
-user has multiple Cloudflare accounts, so a bare `wrangler deploy` can hit the wrong
-one via a cached OAuth session. Go through `./scripts/cf.sh`, which requires an
-explicit API token + account id and confirms the target first. Real tokens live in
+**Never invoke `wrangler` directly for anything that touches a remote account.** A
+bare `wrangler deploy` uses whichever account the cached OAuth session points at. Go through
+`./scripts/cf.sh`, which requires an explicit API token + account id and confirms the target first. Real tokens live in
 `.dev.vars` (git-ignored, one file per account as `.dev.vars.<profile>`) — never
 read, echo, or commit them.
 
@@ -156,13 +155,10 @@ cached Bluesky session, and `createAgent` resumes it *before* ever consulting
 bound to another bot's namespace posts under that bot's handle, with correct secrets
 and no error anywhere.
 
-This is not hypothetical. The account now hosts a second bot
-(`blueDog-Consulting/bluesky-grunge-bot`, same codebase, different genre), and it replied as
-*this* account. The cause is that `wrangler kv namespace create <arg>` titles the
-namespace literally `<arg>` — v4 adds no worker-name prefix
-(`title = ${env}${namespace}${preview}`). `cf.sh` passed the bare binding, so this
-bot's namespace is titled just `STATE`; the grunge bot's create then failed as a
-duplicate and its lookup resolved `STATE` to this bot's namespace.
+Two bots in one account can end up there by accident: `wrangler kv namespace create <arg>`
+titles the namespace literally `<arg>`, with no worker-name prefix
+(`title = ${env}${namespace}${preview}`). With the bare binding as the title, the second bot's
+create fails as a duplicate and its lookup resolves `STATE` to the first bot's namespace.
 
 So namespace titles are now qualified as `<worker-name>-<binding>`, created and
 looked up under that exact title. `provision` migrates a legacy bare-titled
@@ -170,14 +166,11 @@ namespace by **renaming** it (the id, and therefore the session, cursor and ever
 `handled:` flag, survive) — but only when this config already points at that id,
 so the other repo can't rename a namespace it doesn't own. `cf.sh deploy` calls
 `assert_kv_binding`, which refuses a config whose KV id resolves to a different
-Worker's title. Keep all of it. Workers Builds does not run that check, so review any change to
+Worker's title. Keep all of it. Only `cf.sh deploy` runs that check, so review any change to
 `kv_namespaces` by hand.
 
-**Merging to `main` deploys to the live bot.** Cloudflare Workers Builds watches `main`, runs
-`npm install`, the typecheck and the tests, then `npx wrangler deploy` with its own build
-token. A failed build leaves the running version in place. It does **not** apply migrations:
-run `./scripts/cf.sh schema` before merging code that needs a new column. The build
-settings live in the Cloudflare dashboard (Worker → Settings → Builds), not in this repo.
+**Merging to `main` deploys to the live bot.** The deploy does **not** apply migrations: run
+`./scripts/cf.sh schema` before merging code that needs a new column.
 
 Always run `npm test` and `npm run typecheck` before committing; both must pass.
 
@@ -200,9 +193,9 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **Idempotency is required.** Overlapping crons and retries must never double-reply or double-post. Use the
   KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`). When adding flows, key
   new work in KV/D1 similarly.
-- **Never save the notification cursor.** Bluesky's cursor pages *backwards*, to older notifications. The
-  bot used to save it between polls; once an account had more than one page of notifications, every later
-  poll read only old ones, so it missed all new mentions while each run still reported success. Each poll now
+- **Never save the notification cursor.** Bluesky's cursor pages *backwards*, to older notifications. If it
+  is saved between polls, then once an account has more than one page of notifications every later poll reads
+  only old ones, and misses all new mentions while each run still reports success. Each poll
   starts from the newest page and reads back `MENTION_MAX_AGE_MS` (24 hours). Keep that far below the 30-day
   life of a `handled:` flag, or old mentions get answered twice. An outage longer than the window drops the
   mentions from before it.
@@ -261,9 +254,9 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   most for `recordPost`, which runs *after* the post is published: if it threw, the mention would never be
   marked handled and the next poll would reply a second time, so bookkeeping would cause a visible
   duplicate. `setVote` is the deliberate exception — it reports success to a person clicking a button.
-- **Cloudflare Access fronts the whole live Worker, except `/run/*`.** The Access apps live in Zero Trust, not
-  in `wrangler.jsonc`. `/run/*` is bypassed there so `cf.sh` can call it, which makes `MANUAL_TRIGGER_KEY` its
-  only guard: never relax that check on the assumption that Access covers it. In code, `ctx.access` counts only
+- **`MANUAL_TRIGGER_KEY` must hold on its own.** Cloudflare Access can sit in front of the Worker, but its rules
+  live in Zero Trust, not here, and `cf.sh` needs `/run/*` reachable without a sign-in. Never relax the key check
+  on the assumption that Access covers a route. In code, `ctx.access` counts only
   on `/dashboard`, where it is exchanged for the `SameSite=Strict` cookie. Don't accept it on `/run/*` or
   `/api/*`: `/run/post` publishes on a GET, so a cross-site link could trigger it.
 - **One reply path.** `replyToPost()` is the single compose-and-record chain; the notification poller and the
@@ -279,8 +272,7 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   retires the line" is a simpler promise to keep than one with an exception in it.
 - **The cron strings are duplicated across `wrangler.jsonc` and `ACTIONS`, and `crons.test.ts` asserts they
   agree.** Nothing at runtime notices a mismatch — `jobForCron` returns undefined and `scheduled()` returns —
-  so the job silently stops while the Worker still reports healthy. That is not hypothetical: the poll
-  interval was changed in `wrangler.jsonc` alone and the bot stopped replying to every mention. If you change
+  so the job silently stops while the Worker still reports healthy. If you change
   a schedule, change both. An action may own several (`crons: string[]`) — the original post runs twice a
   day — so adding a firing time does not mean adding a registry entry. A schedule nothing claims records a
   failed run under the kind `unknown-cron`, so the drift is visible on the dashboard rather than only in logs.
@@ -324,8 +316,8 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   alone was 2 round trips x every song — roughly 1,264 on the full band list, paid in full even on a run
   with nothing to do. If you add a per-item lookup, hoist it.
 - **The embed queue drains daily, separately from the harvest.** `refresh` embeds at most 2,000 lines, and
-  for months the harvest outran that: 40k pop-punk lines sat in D1 with no vector, usable for original posts
-  but unmatchable in replies, with every run green. The daily `embed` cron takes up to 10,000 and reports
+  the harvest can outrun that. A line with no vector still works in original posts but can't be matched in replies,
+  and every run stays green. The daily `embed` cron takes up to 10,000 and reports
   `remaining`, which should be 0; `cf.sh embed` drains it on demand.
 - **D1 writes in loops go through `env.DB.batch()`.** A corpus build inserts thousands of lines; one statement
   per round trip does not fit a cron invocation. D1 caps bound parameters at 100 per statement, so prefer
@@ -433,9 +425,7 @@ made without asking.
   counts.
 - **Never force-push, and never amend a commit that has been pushed.** The user pulls from these branches
   and commits alongside. An amended commit does not replace the one they already have — the two become
-  siblings, and the merge that reunites them can keep the *old* side. That happened: a typecheck error was
-  fixed by amend + force-push, and the merge resurrected it, so the same broken build reached `main` twice.
-  Fix forward with an ordinary commit.
+  siblings, and the merge that reunites them can keep the *old* side. Fix forward with an ordinary commit.
 - **Verify a fix against the remote, not the working tree.** `git show origin/main:<path>` is the check that
   matters; a clean local tree says nothing about what the user will pull.
 - Changing the repo's **default branch** is a GitHub *setting* — not doable via the available tools; it needs a

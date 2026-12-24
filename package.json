@@ -4,6 +4,7 @@
   "description": "A Bluesky bot on Cloudflare Workers that replies with contextually-fitting 2000s pop-punk lyric snippets and posts on a schedule.",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "./scripts/cf.sh deploy",

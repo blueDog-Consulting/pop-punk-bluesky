@@ -69,22 +69,13 @@ deliberately conservative:
 
 ## Dashboard
 
-Visit `https://<your-worker>.workers.dev/dashboard`. The live Worker sits behind
-[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/), so you sign in
-there and the dashboard opens; a session cookie then covers its buttons. Without Access in front (local dev, or
-a fresh deployment), open `/dashboard?key=<MANUAL_TRIGGER_KEY>` once instead.
+Visit `https://<your-worker>.workers.dev/dashboard`. Open it once with
+`?key=<MANUAL_TRIGGER_KEY>`; a session cookie then covers its buttons.
 
-### Cloudflare Access
-
-Two self-hosted applications, configured in Zero Trust rather than in this repo:
-
-| Application | Covers | Policy |
-| --- | --- | --- |
-| `pop-punk-bluesky admin` | The whole Worker, preview URLs included | Allow: owner's email |
-| `pop-punk-bluesky /run (key-guarded scripts)` | `/run/*` on the production hostname | Bypass: the Worker checks `MANUAL_TRIGGER_KEY` |
-
-The second exists so `./scripts/cf.sh` can call `/run/*` without a browser sign-in. Crons don't go through
-Access. If you add a custom domain, the first application covers it automatically but the second does not.
+For a sign-in page instead of the key, put
+[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) in front of the
+Worker. An Access sign-in then opens `/dashboard` by itself.
+[Lock down the dashboard](docs/make-your-own.md#7-lock-down-the-dashboard) has the steps.
 
 It gives you:
 
@@ -121,8 +112,8 @@ reply path, and for answering a post the bot was never tagged in.
 It honours `DRY_RUN`: with dry run on it composes, records and shows you the reply
 without publishing. The panel says which mode it is in before you click.
 
-Same thing over the API (local dev; the live `/api/*` is behind Access, which
-redirects `curl` to a sign-in page):
+Same thing over the API (if Access covers `/api/*`, it redirects
+`curl` to a sign-in page, so use local dev):
 
 ```bash
 curl -s -X POST "$URL/api/reply-to?key=$KEY" \
@@ -302,12 +293,11 @@ cp .dev.vars.example .dev.vars   # fill in your values (git-ignored)
 npm run dev
 ```
 
-Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`; on the live Worker everything
-outside `/run/*` also needs a Cloudflare Access sign-in):
+Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 
 | Route | Does |
 | --- | --- |
-| `GET /health` | Status + corpus line count + dry-run flag (no key, but behind Access on the live Worker) |
+| `GET /health` | Status + corpus line count + dry-run flag (no key needed) |
 | `GET /dashboard` | Analytics, post list, voting, tuning |
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed[&limit=]` | Embed pending lines into Vectorize (default 10,000); reports how many remain |
@@ -375,3 +365,7 @@ Tune in `wrangler.jsonc` without code changes:
   nothing until you re-run `seed --force`.
 
 Add or remove bands in `data/bands.json` (metadata only) and re-run `build-corpus`.
+
+## License
+
+[MIT](LICENSE). It covers this project's code, not the lyrics the bot quotes, which belong to their owners.
