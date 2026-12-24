@@ -14,8 +14,15 @@ function makeEnv(over: Partial<Env> = {}) {
   } as unknown as Env;
 }
 
-const get = (path: string, env: Env, headers: Record<string, string> = {}) =>
-  worker.fetch(new Request(`https://w.example${path}`, { headers }), env);
+const get = (
+  path: string,
+  env: Env,
+  headers: Record<string, string> = {},
+  ctx: Partial<ExecutionContext> = {},
+) => worker.fetch(new Request(`https://w.example${path}`, { headers }), env, ctx as ExecutionContext);
+
+/** What the runtime passes when Cloudflare Access authenticated the request. */
+const viaAccess = { access: { aud: "aud", getIdentity: async () => undefined } };
 
 describe("auth gate", () => {
   it("rejects a guarded route with no key", async () => {
@@ -38,6 +45,30 @@ describe("auth gate", () => {
     expect(res.headers.get("set-cookie")).toContain("ppb_auth=secret");
     expect(res.headers.get("set-cookie")).toContain("HttpOnly");
     expect(res.headers.get("set-cookie")).toContain("SameSite=Strict");
+  });
+});
+
+describe("Cloudflare Access sign-in", () => {
+  it("opens the dashboard without a key and issues the session cookie", async () => {
+    const res = await get("/dashboard", makeEnv({ DB: emptyDb() }), {}, viaAccess);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain("ppb_auth=secret");
+    expect(res.headers.get("set-cookie")).toContain("SameSite=Strict");
+  });
+
+  it("does not open /run or /api by itself, since a GET there can publish", async () => {
+    expect((await get("/run/post", makeEnv(), {}, viaAccess)).status).toBe(401);
+    expect((await get("/api/summary", makeEnv(), {}, viaAccess)).status).toBe(401);
+  });
+
+  it("still fails closed when MANUAL_TRIGGER_KEY is unset", async () => {
+    const env = makeEnv({ MANUAL_TRIGGER_KEY: "" });
+    expect((await get("/dashboard", env, {}, viaAccess)).status).toBe(401);
+  });
+
+  it("ignores a forged Access header", async () => {
+    const headers = { "cf-access-jwt-assertion": "x", "cf-access-authenticated-user-email": "a@b.c" };
+    expect((await get("/dashboard", makeEnv(), headers)).status).toBe(401);
   });
 });
 

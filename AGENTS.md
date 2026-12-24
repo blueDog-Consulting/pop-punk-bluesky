@@ -267,6 +267,11 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   most for `recordPost`, which runs *after* the post is published: if it threw, the mention would never be
   marked handled and the next poll would reply a second time, so bookkeeping would cause a visible
   duplicate. `setVote` is the deliberate exception — it reports success to a person clicking a button.
+- **Cloudflare Access fronts the whole live Worker, except `/run/*`.** The Access apps live in Zero Trust, not
+  in `wrangler.jsonc`. `/run/*` is bypassed there so `cf.sh` can call it, which makes `MANUAL_TRIGGER_KEY` its
+  only guard: never relax that check on the assumption that Access covers it. In code, `ctx.access` counts only
+  on `/dashboard`, where it is exchanged for the `SameSite=Strict` cookie. Don't accept it on `/run/*` or
+  `/api/*`: `/run/post` publishes on a GET, so a cross-site link could trigger it.
 - **One reply path.** `replyToPost()` is the single compose-and-record chain; the notification poller and the
   manual `/api/reply-to` route both go through it, and `resolvePostTarget()` turns a pasted URL into the same
   `MentionNotification` shape the poller produces. Don't fork a second path for manual replies — the safety
