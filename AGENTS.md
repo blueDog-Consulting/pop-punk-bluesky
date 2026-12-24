@@ -350,8 +350,9 @@ the last 24 hours, **0 KV writes**,
 
 Those 0 writes are load-bearing and easy to regress. Two writes used to happen on
 every poll however quiet:
-- `persistSession` fires on *resume*, not just rotation, so the session was rewritten
-  every time. `createAgent` now compares against what KV already holds.
+- The session was rewritten every time the SDK resumed it. `restoreSession` in `src/bluesky.ts` now checks
+  the saved token with `getSession` instead. **Don't swap it for the SDK's `resumeSession`**, which refreshes
+  the tokens on every call since `@atproto/api` 0.19. A test in `bluesky.test.ts` pins this.
 - The notification cursor was saved on every call. It is no longer saved at all.
 
 The idle poll's zero writes are pinned by a test in `replies.test.ts`. If you add per-poll state, ask whether
