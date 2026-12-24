@@ -162,6 +162,14 @@ export async function getUnembeddedLines(env: Env, limit: number): Promise<Lyric
   return res.results ?? [];
 }
 
+/** How many lines still await a vector — the embed queue's length. */
+export async function countUnembeddedLines(env: Env): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM lyric_lines WHERE embedded = 0 AND ${CANDIDATE_LINE_SQL}`,
+  ).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 export interface UnpositionedSong {
   song_id: number;
   band_name: string;

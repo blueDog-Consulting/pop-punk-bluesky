@@ -20,7 +20,8 @@
       "*/3 * * * *",   // notification poll: reply to new @mentions
       "0 15 * * *",     // original post, late morning US (15:00 UTC)
       "0 21 * * *",     // original post, mid-afternoon US (21:00 UTC)
-      "0 4 * * 1"       // weekly corpus refresh (Mondays 04:00 UTC)
+      "0 4 * * 1",      // weekly corpus refresh (Mondays 04:00 UTC)
+      "0 5 * * *"       // index lyric lines still waiting for a vector (daily 05:00 UTC)
     ]
   },
 

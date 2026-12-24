@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { backfillPositions, lineId } from "./corpus";
+import { backfillPositions, embedPending, lineId } from "./corpus";
 import type { Env } from "./../env";
 
 describe("lineId", () => {
@@ -119,5 +119,51 @@ describe("backfillPositions", () => {
     const { env } = makeEnv({ songs: [] });
     const stats = await backfillPositions(env, 1_700_000_000);
     expect(stats).toMatchObject({ songsProcessed: 0, linesPositioned: 0, remainingSongs: 0 });
+  });
+});
+
+describe("embed queue", () => {
+  const rows = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `id-${i}`,
+      line: `synthetic line ${i}`,
+      band_name: "B",
+      song_title: "S",
+    }));
+
+  function makeEnv(pending: number) {
+    const limits: unknown[] = [];
+    const upsert = vi.fn(async (_vectors: unknown[]) => ({}));
+    const env = {
+      AI_EMBED_MODEL: "embed",
+      AI: { run: async (_m: string, input: { text: string[] }) => ({ data: input.text.map(() => [0.1]) }) },
+      LYRICS_INDEX: { upsert },
+      DB: {
+        prepare: () => ({
+          bind: (arg: unknown) => ({
+            all: async () => {
+              limits.push(arg);
+              return { results: rows(Math.min(pending, arg as number)) };
+            },
+            run: async () => ({}),
+          }),
+          first: async () => ({ n: pending }),
+        }),
+      },
+    } as unknown as Env;
+    return { env, upsert, limits };
+  }
+
+  it("drains more than one refresh-sized page when asked to", async () => {
+    const { env, upsert, limits } = makeEnv(4_250);
+    expect(await embedPending(env, 100, 10_000)).toBe(4_250);
+    expect(limits).toEqual([10_000]);
+    expect(upsert).toHaveBeenCalledTimes(43); // 100 per chunk, the last one partial
+    expect(upsert.mock.calls.at(-1)![0]).toHaveLength(50);
+  });
+
+  it("counts what is still waiting", async () => {
+    const { countUnembeddedLines } = await import("./../state");
+    expect(await countUnembeddedLines(makeEnv(7).env)).toBe(7);
   });
 });

@@ -50,7 +50,7 @@ This is the most important constraint in the project. **Do not weaken it without
 
 Single TypeScript Worker, cron-driven. Two entry points in `src/index.ts`:
 
-- `scheduled(event)` — routes by `event.cron` to: notification poll, original post, corpus refresh.
+- `scheduled(event)` — routes by `event.cron` to: notification poll, original post, corpus refresh, embed queue.
 - `fetch(request)` — `/health` plus guarded `/run/*` manual triggers (require `?key=<MANUAL_TRIGGER_KEY>`).
 
 Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
@@ -135,7 +135,7 @@ pathology, slightly cheaper).
 | `migrations/*.sql` | Schema changes for deployed databases; tracked in a ledger (see its README) |
 | `src/state.ts` | KV session/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
-| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / backfill) |
+| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / embed / backfill) |
 
 ## Test map
 
@@ -331,6 +331,10 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   fetch-cache key set (`getFreshFetchKeys`) are each resolved once per run. Asked per item, the cache check
   alone was 2 round trips x every song — roughly 1,264 on the full band list, paid in full even on a run
   with nothing to do. If you add a per-item lookup, hoist it.
+- **The embed queue drains daily, separately from the harvest.** `refresh` embeds at most 2,000 lines, and
+  for months the harvest outran that: 40k pop-punk lines sat in D1 with no vector, usable for original posts
+  but unmatchable in replies, with every run green. The daily `embed` cron takes up to 10,000 and reports
+  `remaining`, which should be 0; `cf.sh embed` drains it on demand.
 - **D1 writes in loops go through `env.DB.batch()`.** A corpus build inserts thousands of lines; one statement
   per round trip does not fit a cron invocation. D1 caps bound parameters at 100 per statement, so prefer
   `batch()` over multi-row `VALUES`, and `json_each(?)` over an `IN (?,?,...)` list.

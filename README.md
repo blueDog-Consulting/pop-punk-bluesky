@@ -294,7 +294,7 @@ outside `/run/*` also needs a Cloudflare Access sign-in):
 | `GET /health` | Status + corpus line count + dry-run flag (no key) |
 | `GET /dashboard` | Analytics, post list, voting, tuning |
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
-| `GET /run/embed` | Embed pending lines into Vectorize |
+| `GET /run/embed[&limit=]` | Embed pending lines into Vectorize (default 10,000); reports how many remain |
 | `GET /run/refresh` | Corpus refresh + embed, as the weekly cron runs it |
 | `GET /run/backfill-positions[&limit=]` | Give positions to lines that predate them |
 | `GET /run/poll` | Poll notifications and reply to mentions |
@@ -315,6 +315,7 @@ npm run dev       # wrangler dev (local, no account needed)
 npm run deploy    # ./scripts/cf.sh deploy
 npm run cf -- help     # all account-pinned commands
 npm run cf -- migrate  # apply pending schema migrations only
+npm run cf -- embed    # index every harvested line now
 npm run cf -- backfill # repair lines that have no stored position
 ```
 
@@ -327,6 +328,7 @@ know whether the bot is healthy.
 | --- | --- | --- |
 | Replies are single lines | Those corpus lines have no stored position, so they can't be grown into a passage. The reply looks identical to one that legitimately had no room. | `./scripts/cf.sh backfill` — check the **passage-ready** badge |
 | `LLM picks` well below 100% | The model isn't returning a usable choice, so replies fall back to the reranker's top line. They still read fine, which is why this needs a number. | Try `AI_TEXT_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast` |
+| `embed` runs report `remaining` above 0 day after day | Lines are harvested faster than the daily 10,000-line pass indexes them. Unindexed lines can't be matched to a post. | `./scripts/cf.sh embed` |
 | Same line for similar posts | Shouldn't happen — recently-used lines are filtered out. If it does, the corpus is small or heavily downvoted. | Widen `matchTopK`, or seed more bands |
 | A run shows failed | `Recent runs` carries the error text | — |
 | A run of kind `unknown-cron` | A schedule fires that no action claims — that job is not running | Align `wrangler.jsonc` and `ACTIONS`; `npm test` catches it |
@@ -339,7 +341,7 @@ safe to re-run and tracks what it has applied.
 
 Tune in `wrangler.jsonc` without code changes:
 
-- **`triggers.crons`** — poll interval, post times, corpus-refresh schedule. Original posts go out twice a
+- **`triggers.crons`** — poll interval, post times, corpus-refresh and daily indexing schedules. Original posts go out twice a
   day (15:00 and 21:00 UTC — late morning and mid-afternoon in US timezones). One action can own several
   schedules; change them in `wrangler.jsonc` **and** `ACTIONS`, which `crons.test.ts` keeps in step. Idle polls
   cost almost nothing (no KV writes, no AI), so the limit isn't resources: cron runs

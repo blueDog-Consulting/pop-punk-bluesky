@@ -508,7 +508,7 @@ cmd_seed() {
   info "building corpus${qs:+ (${qs#&})}"
   call_route "$host/run/build-corpus?key=$key$qs" "build-corpus"
   info "embedding"
-  call_route "$host/run/embed?key=$key" "embed"
+  drain_embed_queue "$host" "$key"
   ok "seeded — dashboard: $host/dashboard"
 }
 
@@ -540,6 +540,34 @@ call_route() {
     $0 secrets" ;;
     *) die "$label: HTTP $code" ;;
   esac
+}
+
+# Embed pending lines until none are left. Each call is bounded so it finishes well
+# inside one request; a pass that embeds nothing stops the loop rather than spinning.
+drain_embed_queue() {
+  local host="$1" key="$2" out embedded remaining
+  while :; do
+    out="$(call_route "$host/run/embed?key=$key&limit=2000" "embed")" || exit 1
+    embedded="$(printf '%s' "$out" | jq_get '.result.embedded' || echo "")"
+    remaining="$(printf '%s' "$out" | jq_get '.result.remaining' || echo "")"
+    [[ -n "$embedded" && -n "$remaining" ]] || die "could not read progress from the response:
+  $out"
+    info "embedded $embedded line(s), $remaining to go"
+    [[ "$remaining" == "0" ]] && return 0
+    [[ "$embedded" != "0" ]] || die "no progress — $remaining line(s) still waiting. Check Recent runs on the dashboard."
+  done
+}
+
+# embed [URL]
+#
+# Makes every harvested line searchable now, instead of waiting for the daily cron.
+cmd_embed() {
+  banner
+  local host key
+  host="$(resolve_host "${1:-}")"
+  key="$(require_key)"
+  drain_embed_queue "$host" "$key"
+  ok "every line is indexed"
 }
 
 # backfill [URL] [songsPerBatch]
@@ -593,6 +621,8 @@ ${B}Commands${RST}
   seed [--force] [URL] [maxBands] [tracksPerBand]
               Build the corpus and embed it. Start small: seed <url> 3 3
               --force re-fetches cached songs (needed after an extraction change)
+  embed [URL] Index every harvested line still waiting for a vector. Loops until
+              done. The daily cron does the same, 10,000 lines at a time.
   backfill [URL] [songsPerBatch]
               Give positions to lines that predate them, so they can be quoted as
               passages. Loops until done. Check % passage-ready on the dashboard.
