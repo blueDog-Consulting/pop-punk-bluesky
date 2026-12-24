@@ -195,11 +195,18 @@ so the other repo can't rename a namespace it doesn't own. `cf.sh deploy` calls
 `assert_kv_binding`, which refuses a config whose KV id resolves to a different
 Worker's title. Keep all of it.
 
+**Merging to `main` deploys to the live bot.** Cloudflare Workers Builds watches `main`, runs
+`npm install`, the typecheck and the tests, then `npx wrangler deploy` with its own build
+token. A failed build leaves the running version in place. It does **not** apply migrations:
+run `./scripts/cf.sh schema` before merging code that needs a new column. The build
+settings live in the Cloudflare dashboard (Worker → Settings → Builds), not in this repo.
+
 Always run `npm test` and `npm run typecheck` before committing; both must pass.
 
 ## Conventions
 
-- **Runtime deps are precious.** The only production dependency is `@atproto/api`. Everything else is dev
+- **Runtime deps are precious.** The only production dependency is `@atproto/api`, pinned to an exact version
+  so that updating dev tooling can't change the code that ships. Everything else is dev
   tooling (wrangler, vitest, types). Don't add runtime deps without a strong reason — Workers bundle size and
   cold-start matter, and more deps means more audit surface.
 - **`DRY_RUN` is the one switch between logging and posting publicly, and it fails safe**: only the exact
