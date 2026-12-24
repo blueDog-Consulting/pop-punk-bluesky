@@ -40,6 +40,7 @@ const summary: Summary = {
   lastPostAt: 999_000,
   runs24h: 5,
   failures24h: 1,
+  modelReplies: 3,
   fallbackPicks: 0,
 };
 
@@ -56,7 +57,7 @@ function post(over: Partial<PostRow> = {}): PostRow {
     vector_score: 0.78,
     rerank_score: 0.95,
     pick_reason: "matches the mood",
-    text_model: "@cf/google/gemma-4-26b-a4b-it",
+    text_model: "@cf/cloudflare/clef-flash",
     reply_to_uri: "at://did:plc:xyz/app.bsky.feed.post/9zz",
     reply_to_handle: "someone.bsky.social",
     reply_to_text: "what's a good summer song?",
@@ -79,7 +80,7 @@ const run: RunRow = {
   error: null,
 };
 
-const TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const TEXT_MODEL = "@cf/cloudflare/clef-flash";
 
 function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
   return renderDashboard({
@@ -90,12 +91,11 @@ function render(over: Partial<Parameters<typeof renderDashboard>[0]> = {}) {
     runKinds: ["poll", "post", "refresh"],
     settings: {
       matchTopK: 25,
-      rerankTopN: 4,
       snippetMaxChars: 260,
       passageMaxLines: 6,
       lineMaxChars: 150,
     },
-    overridden: ["rerankTopN"],
+    overridden: ["passageMaxLines"],
     bands: [{ band: "Example Band", posts: 3, up: 2, down: 1 }],
     filter: {},
     page: { current: 1, size: 25, total: 1 },
@@ -122,9 +122,9 @@ describe("renderDashboard", () => {
     // A fallback reply reads fine, so a dead pick stage is otherwise invisible.
     expect(render()).toContain("100%");
     expect(
-      render({ summary: { ...summary, replies: 4, fallbackPicks: 3 } }),
-    ).toContain("25%");
-    expect(render({ summary: { ...summary, replies: 0 } })).toContain("LLM picks");
+      render({ summary: { ...summary, replies: 60, modelReplies: 4, fallbackPicks: 3 } }),
+    ).toContain("25%"); // replies by an earlier model don't count
+    expect(render({ summary: { ...summary, replies: 60, modelReplies: 0 } })).toContain("Model picks");
   });
 
   it("renders summary metrics", () => {
@@ -164,21 +164,20 @@ describe("renderDashboard", () => {
   it("flags overridden tuning values", () => {
     // The marker is always in the markup so saving can toggle it; `hidden` is the flag.
     const html = render();
-    expect(html).toMatch(/for="rerankTopN">[^<]*<span class="mod">\(modified\)/);
+    expect(html).toMatch(/for="passageMaxLines">[^<]*<span class="mod">\(modified\)/);
     expect(html).toMatch(/for="matchTopK">[^<]*<span class="mod" hidden>\(modified\)/);
   });
 
   it("renders current tuning values into the form", () => {
     const html = render();
-    expect(html).toMatch(/id="rerankTopN"[^>]*value="4"/);
+    expect(html).toMatch(/id="passageMaxLines"[^>]*value="6"/);
     expect(html).toMatch(/id="matchTopK"[^>]*value="25"/);
   });
 
   it("drives field bounds and hints from the settings SPEC, not hardcoded copy", () => {
     const html = render();
-    // rerankTopN is 1–20 in SPEC — the input constraints and hint must agree.
-    expect(html).toMatch(/id="rerankTopN"[^>]*min="1"[^>]*max="20"/);
-    expect(html).toContain("1–20 · lines the LLM picks from");
+    // matchTopK is 1–50 in SPEC — the input constraints and hint must agree.
+    expect(html).toContain("1–50 · lines the model picks from");
     expect(html).toMatch(/id="matchTopK"[^>]*min="1"[^>]*max="50"/);
     expect(html).toContain("40–280 · total quote length posted");
     expect(html).toMatch(/id="passageMaxLines"[^>]*min="1"[^>]*max="12"/);

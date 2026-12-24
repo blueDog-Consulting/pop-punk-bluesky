@@ -11,27 +11,24 @@ leading up to it** — so the reply reads as a passage that lands, not a fragmen
 ## How it works
 
 ```
-@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ rerank to 4 ─▶ drop recently-used
-         ─▶ LLM picks ─▶ grow to a passage ─▶ reply w/ credit
+@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ decision model picks ─▶ skip recently-used
+         ─▶ grow to a passage ─▶ reply w/ credit
    cron  ─▶ pick a corpus line ─▶ grow to a passage ─▶ original post w/ credit
    cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ positioned lines ─▶ Vectorize + D1
 ```
 
-- **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings,
-  `@cf/baai/bge-reranker-base` to re-score candidates, and `@cf/google/gemma-4-26b-a4b-it` to choose the
-  best-fitting line. The final pick is requested as a **structured JSON output** constraining just the choice
-  index, with a text-parsing fallback for models that don't support (or silently ignore) `response_format`.
+- **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings, `@cf/cloudflare/clef-flash` to choose the
+  best-fitting line, and `@cf/baai/bge-reranker-base` as the backup order if it can't.
 
 Model notes: the embedding model is the cheapest 1024-dim option (matching the Vectorize index, so it can be
-swapped for `@cf/baai/bge-m3` with no reindex); `bge-reranker-base` is currently the only reranker on Workers
-AI; and the text model only has to pick 1 of N short candidates, so a mid-tier model is the sweet spot —
-bigger agentic/coding models cost more for no benefit here. All three ids are `wrangler.jsonc` vars.
+swapped for `@cf/baai/bge-m3` with no reindex). Clef is a *decision* model: it is given the post and the
+candidate lines and returns a probability for each, rather than writing text, so there is nothing to parse and
+it can't invent a line. All three ids are `wrangler.jsonc` vars, but `AI_TEXT_MODEL` must be a Clef model.
 
 Retrieval is deliberately two-stage. Vector search alone compares embeddings computed independently, so it
-returns lines that are *topically* near the post; the cross-encoder reads the post and each candidate
-*together* and is much better at judging which line actually lands. Reranking costs a fraction of an LLM call,
-so widening Vectorize recall to 25 and letting the reranker discard the near-misses improves quality while
-keeping the LLM prompt short.
+returns lines that are *topically* near the post; the decision model reads the post and every candidate
+*together* and judges which one actually lands. The reranker runs at the same time. Its top line is posted if
+the decision model fails, so a bad model response costs quality rather than the reply.
 
 - **Vectorize** — semantic index over short candidate lyric lines.
 - **D1** — band/song metadata, the lyric-line corpus, and a fetch cache.
@@ -86,12 +83,12 @@ Access. If you add a custom domain, the first application covers it automaticall
 It gives you:
 
 - **Overview** — totals for posts/replies/originals, 👍/👎 counts and approval rate, average rerank score,
-  **LLM picks** (what share of replies the model chose, rather than falling back to the reranker's top
+  **Model picks** (what share of the current model's replies it chose, rather than falling back to the reranker's top
   line — a fallback reply reads fine, so this is the only way to see the pick stage failing), runs and
   failures in the last 24h, how many posts are waiting for a rating, and corpus size with its passage-ready
   share. A warning appears here when runs have failed or part of the corpus isn't passage-ready. The
   live/dry-run badge is at the top of the page.
-- **Tuning** — every value in the settings `SPEC` (`matchTopK`, `rerankTopN`, `snippetMaxChars`,
+- **Tuning** — every value in the settings `SPEC` (`matchTopK`, `snippetMaxChars`,
   `passageMaxLines`, `lineMaxChars`), stored in KV and overriding `wrangler.jsonc` **without a redeploy**;
   clear a field to fall back to the deployed default. Saving stores only the fields you changed. `lineMaxChars` is the exception — it only affects
   corpus harvesting, so it does nothing until the corpus is rebuilt.
@@ -100,7 +97,7 @@ It gives you:
   that actually have runs, and an unfinished run counts as neither succeeded nor failed.
 - **Bands by reception** — which bands' lines actually land, ranked by net votes.
 - **Posts & replies** — every post the bot composed (including dry-run ones), searchable and filterable by
-  kind and vote, showing the source line, both match scores, the LLM's stated reason, the post it replied to,
+  kind and vote, showing the source line, both match scores, how sure the model was, the post it replied to,
   and a direct **Open reply ↗** / **Open post ↗** link to the live post on bsky.app. Paginated 25/page, with filters preserved across
   pages.
 
@@ -111,7 +108,7 @@ alone.
 ### Reply to a specific post on demand
 
 The dashboard has a **Reply to a post** panel: paste a `bsky.app` post URL (or an
-`at://` URI) and it runs the same pipeline a mention would — match, rerank, pick,
+`at://` URI) and it runs the same pipeline a mention would — match, pick,
 reply — without waiting for someone to @mention the bot. Useful for testing the
 reply path, and for answering a post the bot was never tagged in.
 
@@ -140,7 +137,7 @@ under the post you pasted.
 ### Why a given post gets a given line
 
 The pipeline is deterministic: the same post text produces the same embedding, the
-same Vectorize hits and the same rerank order, so the same line comes back. That's
+same Vectorize hits and the same scores, so the same line comes back. That's
 wanted for replies — each mention is a different post, and the bot answers each once.
 
 What isn't wanted is the bot repeating itself across *similar* posts, so a line used
@@ -167,8 +164,8 @@ Because dry-run posts are recorded too, you can seed the corpus, run `/run/poll`
 ```
 src/index.ts          Worker entry: cron router, dashboard, JSON API, manual routes
 src/bluesky.ts        Auth (session cached in KV, auto-refresh), post/reply with richtext facets, notifications
-src/ai.ts             Workers AI: embeddings, cross-encoder rerank, best-line selection
-src/match.ts          embed post → Vectorize → rerank → AI pick → attributed snippet
+src/ai.ts             Workers AI: embeddings, best-line choice, backup rerank
+src/match.ts          embed post → Vectorize → AI pick → attributed snippet
 src/replies.ts        Notification handling, safety filter, reply composition
 src/originalPost.ts   Scheduled original posts with recent-use dedupe
 src/analytics.ts      Post/run recording, votes, dashboard queries, bsky permalinks
@@ -333,7 +330,7 @@ know whether the bot is healthy.
 | Symptom | What it means | Fix |
 | --- | --- | --- |
 | Replies are single lines | Those corpus lines have no stored position, so they can't be grown into a passage. The reply looks identical to one that legitimately had no room. | `./scripts/cf.sh backfill` — check the **Lyric lines** tile |
-| `LLM picks` well below 100% | The model isn't returning a usable choice, so replies fall back to the reranker's top line. They still read fine, which is why this needs a number. | Try `AI_TEXT_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast` |
+| `Model picks` well below 100% | The decision model isn't returning a usable choice, so replies fall back to the reranker's top line. They still read fine, which is why this needs a number. | Check the Worker logs for `decision model`; `AI_TEXT_MODEL` must be a Clef model that Cloudflare still serves |
 | `embed` runs report `remaining` above 0 day after day | Lines are harvested faster than the daily 10,000-line pass indexes them. Unindexed lines can't be matched to a post. | `./scripts/cf.sh embed` |
 | Same line for similar posts | Shouldn't happen — recently-used lines are filtered out. If it does, the corpus is small or heavily downvoted. | Widen `matchTopK`, or seed more bands |
 | A run shows failed | `Recent runs` carries the error text | — |
@@ -357,8 +354,7 @@ Tune in `wrangler.jsonc` without code changes:
 - **`DRY_RUN`** — `"true"` (default) logs instead of posting.
 - **`AI_TEXT_MODEL` / `AI_EMBED_MODEL` / `AI_RERANK_MODEL`** — Workers AI model ids (keep embed dims in sync
   with the Vectorize index — currently 1024).
-- **`MATCH_TOP_K`** — Vectorize recall width (candidates fed to the reranker).
-- **`RERANK_TOP_N`** — how many reranked lines the LLM chooses from.
+- **`MATCH_TOP_K`** — Vectorize recall width (how many lines the model chooses from).
 - **`SNIPPET_MAX_CHARS`** — max length of the whole quote (kept short for copyright safety).
 - **`PASSAGE_MAX_LINES`** — max lines one quote may span; `1` restores single-line quotes.
 - **`LINE_MAX_CHARS`** — longest individual line kept when harvesting. Corpus-build only: changing it does
