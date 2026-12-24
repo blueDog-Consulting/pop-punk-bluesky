@@ -241,6 +241,11 @@ secret — commit them). Every command takes `-p PROFILE` to choose an account a
 `-y` to skip confirmations; `./scripts/cf.sh run <anything>` passes an arbitrary
 wrangler command through with the account still pinned.
 
+Once the repo is connected to Cloudflare Workers Builds (Worker → Settings → Builds),
+every merge to `main` deploys on its own after the typecheck and tests pass. Migrations
+don't run there, so apply them with `./scripts/cf.sh schema` before merging. `cf.sh deploy`
+still works for a deploy from your own machine.
+
 #### Upgrading an existing deployment
 
 `schema` applies `migrations/` before `schema.sql`, so an existing database picks up
