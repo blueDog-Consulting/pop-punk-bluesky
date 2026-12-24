@@ -21,7 +21,7 @@ jobs:
         with:
           # 22.x for `node:sqlite`, which schema.test.ts uses to run the real SQL
           # against the real schema.sql.
-          node-version: "22"
+          node-version: "24"
           cache: npm
 
       # `npm install`, not `npm ci`, on purpose. `npm ci` aborts unless the
