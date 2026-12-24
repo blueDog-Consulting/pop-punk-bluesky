@@ -35,7 +35,7 @@ keeping the LLM prompt short.
 
 - **Vectorize** — semantic index over short candidate lyric lines.
 - **D1** — band/song metadata, the lyric-line corpus, and a fetch cache.
-- **KV** — Bluesky session tokens, the notification cursor, and dedupe sets.
+- **KV** — Bluesky session tokens and dedupe sets.
 - **Cron Triggers** — reply polling, scheduled posts, weekly corpus refresh.
 
 ### Passages, not fragments
@@ -121,7 +121,9 @@ curl -s -X POST "$URL/api/reply-to?key=$KEY" \
   -d '{"url":"https://bsky.app/profile/someone.bsky.social/post/3k2a…"}'
 ```
 
-The bot answers a given post once. Asking again returns
+The bot answers a given post once, and the poller only considers mentions and replies from
+the last 24 hours. Use this route for anything older, or for a post by one of the sibling
+bots, which the poller ignores so they can't answer each other in a loop. Asking again returns
 `{"replied": false, "reason": "already-answered"}` rather than publishing a second
 reply — pass `"force": true` (or tick **reply again** in the panel) when a repeat is
 what you actually want.
