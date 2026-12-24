@@ -6,8 +6,8 @@ on:
   pull_request:
 
 # Nothing here touches Cloudflare or Bluesky: no secrets are needed, and none
-# should be added. Deploys stay a local operation through ./scripts/cf.sh, which
-# pins the target account interactively.
+# should be added. Deploys happen elsewhere: Cloudflare Workers Builds deploys each
+# merge to main, and ./scripts/cf.sh deploys from a local machine.
 permissions:
   contents: read
 

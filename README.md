@@ -10,12 +10,15 @@ leading up to it** — so the reply reads as a passage that lands, not a fragmen
 
 ## How it works
 
+```mermaid
+flowchart LR
+  mention["@mention"] --> embed["Embed the post"] --> vec["Vectorize:<br/>closest lines"] --> pick["Decision model picks,<br/>skipping recent lines"] --> grow["Grow to a passage,<br/>add the credit"] --> reply["Reply"]
+  cron1["Twice a day"] --> random["Random line from<br/>the corpus"] --> grow2["Grow to a passage,<br/>add the credit"] --> post["Original post"]
+  cron2["Weekly"] --> tracks["MusicBrainz<br/>track titles"] --> lyrics["Lyrics APIs"] --> store["D1 + Vectorize"]
 ```
-@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ decision model picks ─▶ skip recently-used
-         ─▶ grow to a passage ─▶ reply w/ credit
-   cron  ─▶ pick a corpus line ─▶ grow to a passage ─▶ original post w/ credit
-   cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ positioned lines ─▶ Vectorize + D1
-```
+
+[docs/architecture.md](docs/architecture.md) has the full set of diagrams: every flow, the data model, who can
+reach which route, and how a change goes live.
 
 - **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings, `@cf/cloudflare/clef-flash` to choose the
   best-fitting line, and `@cf/baai/bge-reranker-base` as the backup order if it can't.
@@ -176,12 +179,13 @@ src/lyrics/corpus.ts  Corpus build/refresh (MusicBrainz → lyrics → Vectorize
 src/state.ts          KV + D1 helpers
 data/bands.json       Curated 2000s pop-punk band list (metadata only — no lyrics)
 schema.sql            D1 schema (fresh databases)
-migrations/           ADD COLUMN steps for databases that already exist
+docs/architecture.md  Diagrams: flows, data model, access, deploys
+migrations/           Schema changes for databases that already exist
 ```
 
 ## Setup
 
-Requires Node 18+ and a Cloudflare account with Workers AI, Vectorize, D1, and KV.
+Requires Node 22.13 or newer (CI uses 24) and a Cloudflare account with Workers AI, Vectorize, D1, and KV.
 
 Deployment goes through **`./scripts/cf.sh`**, which pins every wrangler command to
 one specific Cloudflare account. If you have several accounts, `wrangler login` is
@@ -299,7 +303,7 @@ outside `/run/*` also needs a Cloudflare Access sign-in):
 
 | Route | Does |
 | --- | --- |
-| `GET /health` | Status + corpus line count + dry-run flag (no key) |
+| `GET /health` | Status + corpus line count + dry-run flag (no key, but behind Access on the live Worker) |
 | `GET /dashboard` | Analytics, post list, voting, tuning |
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed[&limit=]` | Embed pending lines into Vectorize (default 10,000); reports how many remain |
@@ -356,7 +360,8 @@ Tune in `wrangler.jsonc` without code changes:
   are not serialized, and a poll that outlives its interval races a second one onto
   the same mentions. Keep the interval longer than a busy poll takes — `*/5` is a
   comfortable floor, every minute is not.
-- **`DRY_RUN`** — `"true"` (default) logs instead of posting.
+- **`DRY_RUN`** — only the exact string `"false"` posts for real, which is what this repo ships. Anything else
+  logs instead.
 - **`AI_TEXT_MODEL` / `AI_EMBED_MODEL` / `AI_RERANK_MODEL`** — Workers AI model ids (keep embed dims in sync
   with the Vectorize index — currently 1024).
 - **`MATCH_TOP_K`** — Vectorize recall width (how many lines the model chooses from).

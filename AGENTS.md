@@ -51,7 +51,8 @@ This is the most important constraint in the project. **Do not weaken it without
 Single TypeScript Worker, cron-driven. Two entry points in `src/index.ts`:
 
 - `scheduled(event)` — routes by `event.cron` to: notification poll, original post, corpus refresh, embed queue.
-- `fetch(request)` — `/health` plus guarded `/run/*` manual triggers (require `?key=<MANUAL_TRIGGER_KEY>`).
+- `fetch(request)` — `/dashboard`, the `/api/*` JSON API, `/health`, and `/run/*` manual triggers. `/api/*` and
+  `/run/*` need the session cookie or `?key=<MANUAL_TRIGGER_KEY>`.
 
 Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 
@@ -60,16 +61,12 @@ Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 | `AI` | Workers AI — embeddings + best-line selection |
 | `LYRICS_INDEX` | Vectorize — semantic search over lyric lines |
 | `DB` | D1 — bands, songs, lyric_lines, fetch_cache (`schema.sql`) |
-| `STATE` | KV — Bluesky session, dedupe sets |
+| `STATE` | KV — Bluesky session, dedupe flags, dashboard settings |
 
 ### Data flow
 
-```
-reply:   @mention -> embed post -> Vectorize topK -> decision model scores every line -> best not used recently
-                  -> composeQuote (expand to passage + attribute) -> reply
-post:    cron -> random corpus line (recent-use dedupe) -> composeQuote -> original post
-corpus:  cron -> MusicBrainz track titles -> lyrics API -> positioned lines -> embed -> Vectorize + D1
-```
+Diagrams of every flow, the D1 and KV layout, access and deploys are in
+[`docs/architecture.md`](docs/architecture.md). Update them in the same change as the code they describe.
 
 Retrieval is two-stage on purpose: wide vector recall (`MATCH_TOP_K`), then a decision model
 (`AI_TEXT_MODEL`) judges all of those lines against the post. The cross-encoder (`AI_RERANK_MODEL`) runs in
@@ -110,6 +107,7 @@ text. The variable keeps its old name because it is recorded on every row as `te
 | `src/originalPost.ts` | `publishOriginal` w/ recent-use dedupe |
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
 | `src/lyrics/corpus.ts` | `buildCorpus`, `backfillPositions`, `embedPending`, `lineId` |
+| `docs/architecture.md` | Diagrams of the flows, data model, access and deploys |
 | `migrations/*.sql` | Schema changes for deployed databases; tracked in a ledger (see its README) |
 | `src/state.ts` | KV session/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
@@ -158,7 +156,7 @@ bound to another bot's namespace posts under that bot's handle, with correct sec
 and no error anywhere.
 
 This is not hypothetical. The account now hosts a second bot
-(`jerdog/bluesky-grunge-bot`, same codebase, different genre), and it replied as
+(`blueDog-Consulting/bluesky-grunge-bot`, same codebase, different genre), and it replied as
 *this* account. The cause is that `wrangler kv namespace create <arg>` titles the
 namespace literally `<arg>` — v4 adds no worker-name prefix
 (`title = ${env}${namespace}${preview}`). `cf.sh` passed the bare binding, so this
@@ -171,7 +169,8 @@ namespace by **renaming** it (the id, and therefore the session, cursor and ever
 `handled:` flag, survive) — but only when this config already points at that id,
 so the other repo can't rename a namespace it doesn't own. `cf.sh deploy` calls
 `assert_kv_binding`, which refuses a config whose KV id resolves to a different
-Worker's title. Keep all of it.
+Worker's title. Keep all of it. Workers Builds does not run that check, so review any change to
+`kv_namespaces` by hand.
 
 **Merging to `main` deploys to the live bot.** Cloudflare Workers Builds watches `main`, runs
 `npm install`, the typecheck and the tests, then `npx wrangler deploy` with its own build
@@ -410,7 +409,7 @@ made without asking.
   it was left alone because Bluesky write rate limits, not CPU, are the real ceiling and exceeding them is
   worse than being slow.
 - **`PollStats` collapses every skip reason into one number.** `replyToPost` distinguishes `empty` /
-  `unsafe` / `no-match` and the manual route surfaces it, but the poller reports only scanned/answered — so
+  `unsafe` / `no-match` and the manual route surfaces it, but the poller reports only scanned/answered/errored — so
   "40 scanned, 0 answered" doesn't say whether the corpus is unembedded or the safety filter is over-firing.
   `runs.stats` is free-form JSON and could carry the histogram.
 - **The safety denylist is hardcoded** in `replies.ts`, including a literal `"slur"` placeholder token that
@@ -424,9 +423,12 @@ made without asking.
 
 ## Git / workflow
 
-- Default working branch for agent tasks: `claude/bluesky-pop-punk-bot-w6kwr6`. `main` holds the source of
-  truth.
-- Do **not** open a PR unless explicitly asked.
+- Work on a `claude/<topic>` branch cut from the latest `main`, and say which one. `main` is what is live.
+- Do **not** open a PR or merge to `main` unless explicitly asked: a merge deploys to the live bot.
+- The grunge repo ([`blueDog-Consulting/bluesky-grunge-bot`](https://github.com/blueDog-Consulting/bluesky-grunge-bot))
+  is a near-copy of this one. When you fix a bug here, check for it there. Besides genre and accent colors, only
+  this repo has the daily `embed` cron; only grunge has `prune`, retries `no-match` mentions and reports `skipped`
+  counts.
 - **Never force-push, and never amend a commit that has been pushed.** The user pulls from these branches
   and commits alongside. An amended commit does not replace the one they already have — the two become
   siblings, and the merge that reunites them can keep the *old* side. That happened: a typecheck error was
