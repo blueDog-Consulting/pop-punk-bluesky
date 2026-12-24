@@ -1,5 +1,12 @@
 import type { Env } from "./env";
-import { embed, rerank, pickBestLyric, type Candidate, type RankedCandidate } from "./ai";
+import {
+  embed,
+  rerank,
+  judgeLyrics,
+  FALLBACK_REASON,
+  type Candidate,
+  type RankedCandidate,
+} from "./ai";
 import { POST_MAX_GRAPHEMES } from "./bluesky";
 import { getPassageContext, wasRecentlyPosted } from "./state";
 import type { Settings } from "./settings";
@@ -20,10 +27,10 @@ export interface Match {
 
 /**
  * Contextual lyric match for a Bluesky post:
- *   embed(post) -> Vectorize top-K -> cross-encoder rerank -> LLM picks the best line.
+ *   embed(post) -> Vectorize top-K -> decision model picks the best line.
  *
- * The wide Vectorize recall gives the reranker plenty to work with; the reranker
- * then cheaply discards the near-misses so the LLM only judges a short list.
+ * The decision model judges every line Vectorize returns. The cross-encoder runs
+ * alongside it, and its order is used if the decision model gives no answer.
  * Returns null if the corpus has no usable candidates.
  *
  * Returns the chosen line, not the finished quote — growing it into a passage and
@@ -61,13 +68,15 @@ export async function matchLyric(
 
   if (candidates.length === 0) return null;
 
-  // Narrow the wide recall set down to the few genuinely relevant lines.
-  const shortlist = await rerank(env, cleaned, candidates, settings.rerankTopN);
-  if (shortlist.length === 0) return null;
-
-  const fresh = await dropRecentlyUsed(env, shortlist);
-  const picked = await pickBestLyric(env, cleaned, fresh);
-  const chosen = fresh.find((c) => c.id === picked.id) ?? fresh[0];
+  const [ranked, odds] = await Promise.all([
+    rerank(env, cleaned, candidates),
+    judgeLyrics(env, cleaned, candidates),
+  ]);
+  // Stable sort, so lines the decision model rates equally keep the reranker's order.
+  const best = odds
+    ? [...ranked].sort((a, b) => (odds.get(b.id) ?? 0) - (odds.get(a.id) ?? 0))
+    : ranked;
+  const chosen = await firstNotRecentlyUsed(env, best);
 
   return {
     id: chosen.id,
@@ -76,31 +85,34 @@ export async function matchLyric(
     song: chosen.song,
     score: scoreById.get(chosen.id) ?? 0,
     rerankScore: chosen.rerankScore,
-    reason: picked.reason,
+    reason: candidates.length === 1
+      ? "only candidate"
+      : odds
+      ? `picked from ${candidates.length}, ${Math.round((odds.get(chosen.id) ?? 0) * 100)}% probability`
+      : FALLBACK_REASON,
   };
 }
 
 /**
- * Drop lines already used in a recent post, so the bot doesn't answer every
+ * The best line not already used in a recent post, so the bot doesn't answer every
  * similar mention with the same words.
  *
- * Everything upstream is deterministic — the same post yields the same embedding,
- * the same Vectorize hits and the same rerank order — so without this the reply is
- * a pure function of the post text and repeats forever. Original posts have always
- * applied this rule; replies did not, which is the asymmetry rather than anything
- * about how the match itself works.
+ * Everything upstream is near enough deterministic — the same post yields the same
+ * embedding, the same Vectorize hits and the same scores — so without this the
+ * reply is a pure function of the post text and repeats forever.
  *
- * Filters the shortlist (a handful) rather than the full recall set (up to 50), so
- * this costs `rerankTopN` KV reads issued together, not one per candidate. Keeps
- * the whole shortlist if every line is recent: a repeat beats no reply.
+ * Walks down from the best line and stops at the first fresh one, so it normally
+ * costs one or two KV reads rather than one per candidate (up to 50). If every line
+ * is recent the best one is used anyway: a repeat beats no reply.
  */
-async function dropRecentlyUsed(
+async function firstNotRecentlyUsed(
   env: Env,
-  shortlist: RankedCandidate[],
-): Promise<RankedCandidate[]> {
-  const recent = await Promise.all(shortlist.map((c) => wasRecentlyPosted(env, c.id)));
-  const fresh = shortlist.filter((_, i) => !recent[i]);
-  return fresh.length > 0 ? fresh : shortlist;
+  best: RankedCandidate[],
+): Promise<RankedCandidate> {
+  for (const c of best) {
+    if (!(await wasRecentlyPosted(env, c.id))) return c;
+  }
+  return best[0];
 }
 
 /**

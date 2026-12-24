@@ -213,7 +213,9 @@ export interface Summary {
   upvotes: number;
   downvotes: number;
   avgRerank: number | null;
-  /** Replies where the LLM produced nothing usable and the reranker's top won. */
+  /** Replies made since the current pick model was configured. */
+  modelReplies: number;
+  /** Those of `modelReplies` where the model gave no answer and the reranker's top won. */
   fallbackPicks: number;
   lastPostAt: number | null;
   runs24h: number;
@@ -235,10 +237,13 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
          -- Replies whose line came from the reranker because the model gave no
          -- usable answer. A high share means the pick stage is not working; it is
          -- otherwise invisible, since a fallback reply still reads fine.
-         SUM(CASE WHEN kind = 'reply' AND pick_reason = ? THEN 1 ELSE 0 END) AS fallbacks
+         -- Counted for the configured model only, so switching models starts afresh
+         -- instead of averaging in its predecessor's failures.
+         SUM(CASE WHEN kind = 'reply' AND text_model = ? THEN 1 ELSE 0 END) AS model_replies,
+         SUM(CASE WHEN kind = 'reply' AND text_model = ? AND pick_reason = ? THEN 1 ELSE 0 END) AS fallbacks
        FROM posts`,
     )
-      .bind(FALLBACK_REASON)
+      .bind(env.AI_TEXT_MODEL, env.AI_TEXT_MODEL, FALLBACK_REASON)
       .first<Record<string, number | null>>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS failed
@@ -255,6 +260,7 @@ export async function getSummary(env: Env, now: number): Promise<Summary> {
     upvotes: p?.up ?? 0,
     downvotes: p?.down ?? 0,
     avgRerank: p?.avg_rerank ?? null,
+    modelReplies: p?.model_replies ?? 0,
     fallbackPicks: p?.fallbacks ?? 0,
     lastPostAt: p?.last_at ?? null,
     runs24h: r?.n ?? 0,

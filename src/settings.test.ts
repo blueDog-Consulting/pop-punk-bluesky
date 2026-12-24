@@ -9,7 +9,6 @@ function envWith(stored: Record<string, number> | null) {
     env: {
       STATE: { get, put },
       MATCH_TOP_K: "25",
-      RERANK_TOP_N: "4",
       SNIPPET_MAX_CHARS: "150",
       PASSAGE_MAX_LINES: "8",
       LINE_MAX_CHARS: "150",
@@ -25,7 +24,6 @@ function envWith(stored: Record<string, number> | null) {
  */
 const ENV_DEFAULTS = {
   matchTopK: 25,
-  rerankTopN: 4,
   snippetMaxChars: 150,
   passageMaxLines: 8,
   lineMaxChars: 150,
@@ -33,18 +31,18 @@ const ENV_DEFAULTS = {
 
 describe("clamp", () => {
   it("clamps into range and truncates", () => {
-    expect(clamp("rerankTopN", 999)).toBe(20);
-    expect(clamp("rerankTopN", 0)).toBe(1);
-    expect(clamp("rerankTopN", "6")).toBe(6);
-    expect(clamp("rerankTopN", 4.7)).toBe(4);
+    expect(clamp("passageMaxLines", 999)).toBe(12);
+    expect(clamp("passageMaxLines", 0)).toBe(1);
+    expect(clamp("passageMaxLines", "6")).toBe(6);
+    expect(clamp("passageMaxLines", 4.7)).toBe(4);
     expect(clamp("matchTopK", 1000)).toBe(50); // Vectorize caps topK at 50
     expect(clamp("snippetMaxChars", 10)).toBe(40);
     expect(clamp("snippetMaxChars", 9999)).toBe(280);
   });
 
   it("returns null for non-numeric input", () => {
-    expect(clamp("rerankTopN", "abc")).toBeNull();
-    expect(clamp("rerankTopN", null)).toBeNull();
+    expect(clamp("passageMaxLines", "abc")).toBeNull();
+    expect(clamp("passageMaxLines", null)).toBeNull();
   });
 });
 
@@ -62,13 +60,13 @@ describe("loadSettings", () => {
   });
 
   it("applies stored overrides on top of defaults", async () => {
-    const { env } = envWith({ rerankTopN: 8 });
-    expect(await loadSettings(env)).toEqual({ ...ENV_DEFAULTS, rerankTopN: 8 });
+    const { env } = envWith({ passageMaxLines: 8 });
+    expect(await loadSettings(env)).toEqual({ ...ENV_DEFAULTS, passageMaxLines: 8 });
   });
 
   it("clamps out-of-range stored values", async () => {
-    const { env } = envWith({ rerankTopN: 9999 });
-    expect((await loadSettings(env)).rerankTopN).toBe(20);
+    const { env } = envWith({ passageMaxLines: 9999 });
+    expect((await loadSettings(env)).passageMaxLines).toBe(12);
   });
 
   it("ignores unknown stored keys", async () => {
@@ -87,29 +85,29 @@ describe("saveSettings", () => {
   it("persists only known keys, clamped", async () => {
     const { env, put } = envWith({});
     // `bogus` mimics an unexpected field arriving from the dashboard POST body.
-    await saveSettings(env, { rerankTopN: "7", bogus: 1, matchTopK: 500 });
+    await saveSettings(env, { passageMaxLines: "7", bogus: 1, matchTopK: 500 });
     const written = JSON.parse(put.mock.calls[0][1] as string);
-    expect(written).toEqual({ rerankTopN: 7, matchTopK: 50 });
+    expect(written).toEqual({ passageMaxLines: 7, matchTopK: 50 });
     expect(written.bogus).toBeUndefined();
   });
 
   it("merges with existing overrides rather than replacing them", async () => {
     const { env, put } = envWith({ matchTopK: 40 });
-    await saveSettings(env, { rerankTopN: 6 });
-    expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ matchTopK: 40, rerankTopN: 6 });
+    await saveSettings(env, { passageMaxLines: 6 });
+    expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ matchTopK: 40, passageMaxLines: 6 });
   });
 
   it("an empty value clears the override", async () => {
-    const { env, put } = envWith({ matchTopK: 40, rerankTopN: 6 });
+    const { env, put } = envWith({ matchTopK: 40, passageMaxLines: 6 });
     await saveSettings(env, { matchTopK: "" });
-    expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ rerankTopN: 6 });
+    expect(JSON.parse(put.mock.calls[0][1] as string)).toEqual({ passageMaxLines: 6 });
   });
 
   it("returns the effective result without re-reading KV after the write", async () => {
     const { env, get } = envWith({ matchTopK: 40 });
-    const res = await saveSettings(env, { rerankTopN: 6 });
-    expect(res.settings).toEqual({ ...ENV_DEFAULTS, matchTopK: 40, rerankTopN: 6 });
-    expect(res.overridden.sort()).toEqual(["matchTopK", "rerankTopN"]);
+    const res = await saveSettings(env, { passageMaxLines: 6 });
+    expect(res.settings).toEqual({ ...ENV_DEFAULTS, matchTopK: 40, passageMaxLines: 6 });
+    expect(res.overridden.sort()).toEqual(["matchTopK", "passageMaxLines"]);
     // One read (the merge base) — no read-after-write.
     expect(get).toHaveBeenCalledTimes(1);
   });
@@ -117,10 +115,10 @@ describe("saveSettings", () => {
 
 describe("resolveSettings", () => {
   it("returns settings and overridden keys from a single KV read", async () => {
-    const { env, get } = envWith({ rerankTopN: 8 });
+    const { env, get } = envWith({ passageMaxLines: 8 });
     const res = await resolveSettings(env);
-    expect(res.settings).toEqual({ ...ENV_DEFAULTS, rerankTopN: 8 });
-    expect(res.overridden).toEqual(["rerankTopN"]);
+    expect(res.settings).toEqual({ ...ENV_DEFAULTS, passageMaxLines: 8 });
+    expect(res.overridden).toEqual(["passageMaxLines"]);
     expect(get).toHaveBeenCalledTimes(1);
   });
 

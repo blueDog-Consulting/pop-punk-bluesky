@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { buildPassage, expandToPassage, formatSnippet, matchLyric, snippetBudget } from "./match";
+import { FALLBACK_REASON } from "./ai";
 import type { Env } from "./env";
 
 describe("formatSnippet", () => {
@@ -115,7 +116,6 @@ describe("expandToPassage", () => {
 
   const settings = {
     matchTopK: 25,
-    rerankTopN: 4,
     snippetMaxChars: 260,
     passageMaxLines: 6,
     lineMaxChars: 150,
@@ -164,7 +164,7 @@ describe("matchLyric pipeline", () => {
     return {
       AI: { run: aiRun },
       LYRICS_INDEX: { query: vi.fn().mockResolvedValue({ matches: vectorMatches }) },
-      // matchLyric checks the recent-use flags before handing candidates to the LLM.
+      // matchLyric checks the recent-use flags on the way to its choice.
       STATE: { get: async (k: string) => (recent.includes(k) ? "1" : null) },
       AI_EMBED_MODEL: "embed-model",
       AI_RERANK_MODEL: "rerank-model",
@@ -175,44 +175,49 @@ describe("matchLyric pipeline", () => {
   // Settings are passed in explicitly — matchLyric no longer loads them itself.
   const settings = {
     matchTopK: 25,
-    rerankTopN: 2,
     snippetMaxChars: 150,
     passageMaxLines: 1, // passage expansion has its own tests below
     lineMaxChars: 150,
   };
   const noExclusions = new Set<string>();
 
-  it("runs embed -> rerank -> pick and returns the LLM's choice from the shortlist", async () => {
-    const run = vi.fn().mockImplementation((model: string) => {
+  /** Embeds, reranks a > b > c, and lets the decision model answer with `odds`. */
+  const modelsAnswering = (odds: Record<string, number> | null) =>
+    vi.fn().mockImplementation((model: string) => {
       if (model === "embed-model") return Promise.resolve({ data: [[0.1, 0.2, 0.3]] });
       if (model === "rerank-model")
-        // Reranker promotes "c" over the higher-similarity "a".
-        return Promise.resolve({ response: [{ id: 2, score: 0.95 }, { id: 0, score: 0.30 }] });
-      // LLM picks candidate #1 of the shortlist -> "c".
-      return Promise.resolve({ response: '{"choice": 1, "reason": "best fit"}' });
+        return Promise.resolve({
+          response: [{ id: 0, score: 0.9 }, { id: 1, score: 0.8 }, { id: 2, score: 0.7 }],
+        });
+      return odds
+        ? Promise.resolve({ answers: { pick: { type: "choice", probabilities: odds } } })
+        : Promise.reject(new Error("model unavailable"));
     });
 
+  it("replies with the decision model's choice, not the reranker's", async () => {
+    // The bug this replaced: every model pick was discarded and the reranker's top
+    // line was posted instead, which reads fine and so went unnoticed.
+    const run = modelsAnswering({ "1": 0.1, "2": 0.2, "3": 0.7 });
     const env = makeEnv(run);
     const match = await matchLyric(env, "what happened after high school?", settings, noExclusions);
 
-    expect(match).not.toBeNull();
     expect(match!.id).toBe("c");
-    expect(match!.rerankScore).toBeCloseTo(0.95);
+    expect(match!.rerankScore).toBeCloseTo(0.7);
     expect(match!.score).toBeCloseTo(0.78); // original Vectorize score preserved
-    expect(match!.reason).toBe("best fit");
-
-    // Vectorize queried with the wide recall width.
+    expect(match!.reason).toBe("picked from 3, 70% probability");
     expect(env.LYRICS_INDEX.query).toHaveBeenCalledWith([0.1, 0.2, 0.3], {
       topK: 25,
       returnMetadata: "all",
     });
-    // Reranker saw all 3 candidates; the LLM only saw the 2 survivors.
-    const rerankCall = run.mock.calls.find((c) => c[0] === "rerank-model")!;
-    expect(rerankCall[1].contexts).toHaveLength(3);
-    const llmCall = run.mock.calls.find((c) => c[0] === "text-model")!;
-    const prompt = llmCall[1].messages[1].content as string;
-    expect(prompt).toContain("line about growing up");
-    expect(prompt).not.toContain("line about summer nights");
+    // It judged every line Vectorize returned, not a shortlist.
+    const pickCall = run.mock.calls.find((c) => c[0] === "text-model")!;
+    expect(Object.keys(pickCall[1].questions.pick.criteria)).toHaveLength(3);
+  });
+
+  it("uses the reranker's top line, and says so, when the decision model fails", async () => {
+    const match = await matchLyric(makeEnv(modelsAnswering(null)), "a post", settings, noExclusions);
+    expect(match!.id).toBe("a");
+    expect(match!.reason).toBe(FALLBACK_REASON);
   });
 
   it("returns null on an empty corpus", async () => {
@@ -227,55 +232,31 @@ describe("matchLyric pipeline", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("drops downvoted lines before they reach the reranker", async () => {
-    const run = vi.fn().mockImplementation((model: string) => {
-      if (model === "embed-model") return Promise.resolve({ data: [[0.1]] });
-      if (model === "rerank-model") return Promise.resolve({ response: [{ id: 0, score: 0.9 }] });
-      return Promise.resolve({ response: '{"choice": 1, "reason": "ok"}' });
-    });
-    const env = makeEnv(run);
-
-    const match = await matchLyric(env, "a post", settings, new Set(["a", "b"]));
-
-    // Only the un-downvoted "c" survives to the reranker, and is what's returned.
-    const rerankCall = run.mock.calls.find((c) => c[0] === "rerank-model");
-    expect(rerankCall).toBeUndefined(); // single candidate short-circuits rerank
+  it("never offers downvoted lines to either model", async () => {
+    const run = modelsAnswering({ "1": 1 });
+    const match = await matchLyric(makeEnv(run), "a post", settings, new Set(["a", "b"]));
+    // Only "c" is left, so there is nothing to rank or pick.
     expect(match!.id).toBe("c");
+    expect(match!.reason).toBe("only candidate");
+    expect(run.mock.calls.map((c) => c[0])).toEqual(["embed-model"]);
   });
 
   it("skips a line used in a recent post, so similar posts don't get identical replies", async () => {
     // Everything upstream is deterministic, so without this the reply is a pure
-    // function of the post text and repeats forever.
-    const run = vi.fn().mockImplementation((model: string) => {
-      if (model === "embed-model") return Promise.resolve({ data: [[0.1]] });
-      if (model === "rerank-model")
-        return Promise.resolve({
-          response: [{ id: 0, score: 0.9 }, { id: 1, score: 0.8 }, { id: 2, score: 0.7 }],
-        });
-      return Promise.resolve({ response: '{"choice": 1, "reason": "ok"}' });
-    });
-    // "a" is the reranker's top but was posted recently, so the pick never sees it.
-    const env = makeEnv(run, ["recent:a"]);
-
-    const match = await matchLyric(env, "a post", { ...settings, rerankTopN: 3 }, noExclusions);
-
-    expect(match!.id).toBe("b");
-    const llmCall = run.mock.calls.find((c) => c[0] === "text-model")!;
-    expect(llmCall[1].messages[1].content).not.toContain("line about leaving town");
+    // function of the post text and repeats forever. The next most likely line wins.
+    const run = modelsAnswering({ "1": 0.7, "2": 0.1, "3": 0.2 });
+    const match = await matchLyric(makeEnv(run, ["recent:a"]), "a post", settings, noExclusions);
+    expect(match!.id).toBe("c");
+    expect(match!.reason).toBe("picked from 3, 20% probability");
   });
 
-  it("still answers when every shortlisted line is recent — a repeat beats silence", async () => {
-    const run = vi.fn().mockImplementation((model: string) => {
-      if (model === "embed-model") return Promise.resolve({ data: [[0.1]] });
-      if (model === "rerank-model")
-        return Promise.resolve({ response: [{ id: 0, score: 0.9 }, { id: 1, score: 0.8 }] });
-      return Promise.resolve({ response: '{"choice": 1, "reason": "ok"}' });
-    });
-    const env = makeEnv(run, ["recent:a", "recent:b", "recent:c"]);
-
+  it("still answers when every line is recent — a repeat beats silence", async () => {
+    const env = makeEnv(
+      modelsAnswering({ "1": 0.1, "2": 0.7, "3": 0.2 }),
+      ["recent:a", "recent:b", "recent:c"],
+    );
     const match = await matchLyric(env, "a post", settings, noExclusions);
-    expect(match).not.toBeNull();
-    expect(match!.id).toBe("a"); // the reranker's best, unfiltered
+    expect(match!.id).toBe("b"); // the model's best, unfiltered
   });
 
   it("returns null when every candidate is excluded", async () => {

@@ -50,7 +50,7 @@ describe("idle-poll cost", () => {
           }),
         },
         // One vector hit -> a single candidate, so the pick short-circuits and the
-        // reply path runs end to end without needing the rerank/LLM stubs.
+        // reply path runs end to end without needing the rerank/pick stubs.
         AI: { run: async () => ({ data: [[0.1]] }) },
         LYRICS_INDEX: {
           query: async () => ({
@@ -59,7 +59,6 @@ describe("idle-poll cost", () => {
         },
         BLUESKY_HANDLE: "bot.bsky.social",
         MATCH_TOP_K: "25",
-        RERANK_TOP_N: "4",
         SNIPPET_MAX_CHARS: "260",
         PASSAGE_MAX_LINES: "8",
         LINE_MAX_CHARS: "150",
@@ -132,7 +131,6 @@ describe("mention isolation", () => {
       },
       BLUESKY_HANDLE: "bot.bsky.social",
       MATCH_TOP_K: "25",
-      RERANK_TOP_N: "4",
       SNIPPET_MAX_CHARS: "260",
       PASSAGE_MAX_LINES: "8",
       LINE_MAX_CHARS: "150",
@@ -203,7 +201,6 @@ describe("reply dedupe on the shared path", () => {
   };
   const settings = {
     matchTopK: 25,
-    rerankTopN: 4,
     snippetMaxChars: 260,
     passageMaxLines: 8,
     lineMaxChars: 150,

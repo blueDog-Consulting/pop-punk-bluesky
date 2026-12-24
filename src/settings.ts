@@ -29,15 +29,7 @@ export const SPEC = {
     // Vectorize caps topK at 50 when a query returns full metadata, which ours does.
     max: 50,
     label: "Vectorize recall (topK)",
-    hint: "candidates fetched",
-  },
-  rerankTopN: {
-    envVar: "RERANK_TOP_N",
-    fallback: 4,
-    min: 1,
-    max: 20,
-    label: "Rerank shortlist (topN)",
-    hint: "lines the LLM picks from",
+    hint: "lines the model picks from",
   },
   snippetMaxChars: {
     envVar: "SNIPPET_MAX_CHARS",

@@ -50,7 +50,7 @@ This is the most important constraint in the project. **Do not weaken it without
 
 Single TypeScript Worker, cron-driven. Two entry points in `src/index.ts`:
 
-- `scheduled(event)` — routes by `event.cron` to: notification poll, original post, corpus refresh.
+- `scheduled(event)` — routes by `event.cron` to: notification poll, original post, corpus refresh, embed queue.
 - `fetch(request)` — `/health` plus guarded `/run/*` manual triggers (require `?key=<MANUAL_TRIGGER_KEY>`).
 
 Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
@@ -65,56 +65,34 @@ Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 ### Data flow
 
 ```
-reply:   @mention -> embed post -> Vectorize topK -> rerank to topN -> LLM picks a line
+reply:   @mention -> embed post -> Vectorize topK -> decision model scores every line -> best not used recently
                   -> composeQuote (expand to passage + attribute) -> reply
 post:    cron -> random corpus line (recent-use dedupe) -> composeQuote -> original post
 corpus:  cron -> MusicBrainz track titles -> lyrics API -> positioned lines -> embed -> Vectorize + D1
 ```
 
-Retrieval is two-stage on purpose: wide vector recall (`MATCH_TOP_K`), then a cross-encoder
-(`AI_RERANK_MODEL`) narrows to `RERANK_TOP_N` before the LLM makes the final call. The reranker is ~20x
-cheaper than an LLM call and better at relevance, so widen recall rather than trusting vector search alone.
+Retrieval is two-stage on purpose: wide vector recall (`MATCH_TOP_K`), then a decision model
+(`AI_TEXT_MODEL`) judges all of those lines against the post. The cross-encoder (`AI_RERANK_MODEL`) runs in
+parallel; its order breaks ties and is the backup if the decision model gives no answer.
 
-Both `rerank()` and `pickBestLyric()` **degrade instead of throwing** — reranker failure falls back to vector
-order, and an unparseable LLM response falls back to the top candidate. Preserve that: a bad model response
+Both `rerank()` and `judgeLyrics()` **degrade instead of throwing** — reranker failure falls back to vector
+order, and decision-model failure falls back to the reranker's order. Preserve that: a bad model response
 should cost reply quality, never drop the reply.
 
-### Gemma 4 + structured output: read before touching `pickBestLyric`
+### The pick: read before touching `judgeLyrics`
 
-The pick is requested with **Workers AI structured output** (`response_format: json_schema`), but the schema
-deliberately constrains **only the integer `choice`, via an enum of the actual candidate indices**. This is not
-an oversight — Gemma 4 (26B-A4B included) has a model-level repetition bias that grammar-constrained decoding
-amplifies into runaway loops, and the reported trigger is a **free-text string field in the schema**. Adding
-`reason` (or any free string) back into the schema re-introduces that hazard. `reason` is explanatory only; it
-is still requested in the prompt and picked up by `parseChoice` on the prose path.
+`AI_TEXT_MODEL` is **Clef** (`@cf/cloudflare/clef-flash`), which answers typed questions rather than generating
+text. The variable keeps its old name because it is recorded on every row as `text_model`.
 
-**`pick_reason` distinguishes two states that must never share a string.** `NO_REASON_GIVEN` means the
-model chose and simply wasn't asked why — `choiceSchema` has no `reason` field on purpose, so *every*
-successful structured pick arrives without one. `FALLBACK_REASON` means nothing usable came back and the
-reranker's top line was used. Collapsing them (`parsed.reason || FALLBACK_REASON`) reported working picks
-as failures and made the dashboard's one diagnostic actively misleading. The `LLM picks` tile counts the
-difference; rows written before that fix read low and cannot be corrected after the fact.
-
-**`parseChoice` scans balanced braces, not a regex.** `/\{[^{}]*\}/` stops at the first inner brace, so a
-model answer whose reason contained one — `{"choice":2,"reason":"the {vibe} fits"}` — yielded the fragment
-`{vibe}`, failed to parse, and discarded a correct pick. It is also string-aware, so a brace inside a
-quoted value doesn't open a span, and it recurses into wrapper objects.
-
-Known Gemma 4 behaviours the code already absorbs — don't "fix" these by removing the fallbacks:
-- **Schema silently ignored** when thinking is off → prose fallback (`parseChoice`).
-- **JSON wrapped in markdown fences** → `parseChoice` extracts it (tested).
-- **Thinking traces** → `parseChoice` strips `<think>` blocks and takes the *last* committed JSON object;
-  `readChoice` handles the object / string / top-level response shapes.
-- **`response_format` rejected outright** → one retry without it, so the model id stays swappable.
-
-**Thinking mode cannot be disabled through the Workers AI binding.** It's driven by a `<|think|>` chat-template
-token, and there is no API parameter; Cloudflare applies the template. Google's documented mitigation is to ask
-for a shorter trace, which is why the system prompt ends with "Decide immediately." `repetition_penalty` and a
-bounded `max_tokens` are the other guards.
-
-If `wrangler tail` shows slow or looping picks in production, the escape hatch is config-only: set
-`AI_TEXT_MODEL` to `@cf/meta/llama-3.1-8b-instruct-fp8-fast` (non-reasoning, no documented structured-output
-pathology, slightly cheaper).
+- **A text-generation model id will not work there.** The request and response are Clef's own. Every reply would
+  fall back, which reads fine and is only visible on the dashboard's `Model picks` figure.
+- **The request body repeats the model's short name** (`model: "clef-flash"`), derived from the id.
+- **A choice question takes 2 to 255 options**, so a lone candidate skips the call.
+- **`FALLBACK_REASON` must only ever mean "the model gave no usable answer".** `getSummary` counts replies by
+  that exact string, and only for the configured model, so a model switch starts the figure afresh.
+- **Test against a captured live response, not an assumed one.** The previous model (Gemma 4) answered in
+  `choices[0].message.content`, which the parser never read. Its tests used a different shape and passed while
+  every live pick was discarded, up to December 2026.
 
 ## Module map
 
@@ -123,8 +101,8 @@ pathology, slightly cheaper).
 | `src/index.ts` | `ACTIONS` registry (cron + `/run/*`), dashboard, JSON API, auth gate |
 | `src/env.ts` | `Env` interface + `isDryRun`/`botHandle`/`nowSeconds`. Deliberately **no** tunable accessors |
 | `src/bluesky.ts` | Auth (session cached in KV, auto-refresh on 401), `publish`, `listMentions`, `parseBskyUrl`/`bskyUrl` |
-| `src/ai.ts` | `embed`/`embedMany`, `rerank`, `pickBestLyric` (+ `parseChoice`) |
-| `src/match.ts` | `matchLyric` (embed -> query -> rerank -> pick), `composeQuote`, `buildPassage`, `formatSnippet` |
+| `src/ai.ts` | `embed`/`embedMany`, `judgeLyrics` (the pick), `rerank` (its backup) |
+| `src/match.ts` | `matchLyric` (embed -> query -> pick), `composeQuote`, `buildPassage`, `formatSnippet` |
 | `src/analytics.ts` | `recordPost`/`withRun`, `setVote`, dashboard queries, `bestEffort` |
 | `src/dashboard.ts` | `renderDashboard` — server-rendered HTML, inline CSS/JS |
 | `src/settings.ts` | `loadSettings`/`saveSettings` — KV overrides over env defaults |
@@ -135,7 +113,7 @@ pathology, slightly cheaper).
 | `migrations/*.sql` | Schema changes for deployed databases; tracked in a ledger (see its README) |
 | `src/state.ts` | KV session/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
-| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / backfill) |
+| `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / embed / backfill) |
 
 ## Test map
 
@@ -213,12 +191,12 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   string `"false"` goes live, so a typo or a missing var keeps the bot quiet (pinned by a test in
   `env.test.ts`). It is currently `"false"` — see "This bot is live" above. Never make tests or examples
   post: they must construct their own env, not inherit the deployed value.
-- **The match is deterministic, so variety has to be enforced.** Embedding, Vectorize recall and the
-  reranker all return the same thing for the same post text; `temperature` on a constrained 1-of-N pick
-  barely moves it. Without the recent-use filter a reply is a pure function of the post, so every similar
-  mention gets the identical words — and re-running one post always returns the same line. `matchLyric`
-  filters the **shortlist** (a handful of KV reads), not the full recall set (up to 50), and keeps the whole
-  shortlist if every line is recent: a repeat beats no reply. Both quote paths now mark what they used.
+- **The match is deterministic, so variety has to be enforced.** Embedding, Vectorize recall and both scoring
+  models return the same thing for the same post text. Without the recent-use check a reply is a pure function
+  of the post, so every similar mention gets the identical words. `matchLyric` walks down the scored lines and
+  takes the first one not used recently, which is usually one or two KV reads rather than one per candidate (up
+  to 50). If every line is recent it uses the best anyway: a repeat beats no reply. Both quote paths mark what
+  they used.
 - **Idempotency is required.** Overlapping crons and retries must never double-reply or double-post. Use the
   KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`). When adding flows, key
   new work in KV/D1 similarly.
@@ -233,7 +211,7 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   list in each repo.
 - **Config over code.** Model ids and cron cadences live in `wrangler.jsonc` vars so they change without a code
   edit. Keep the embedding model's dimensions in sync with the Vectorize index (currently 1024).
-- **Tunables live in `settings.ts`'s `SPEC` table.** `matchTopK`, `rerankTopN`, and `snippetMaxChars` are
+- **Tunables live in `settings.ts`'s `SPEC` table.** `matchTopK`, `passageMaxLines`, and `snippetMaxChars` are
   dashboard-editable: the env var is the default and a KV entry overrides it. `SPEC` is the single source of
   truth — the `Settings` type, clamp bounds, env parsing, and the dashboard form fields are all derived from
   it, so a new tunable is one `SPEC` entry plus a `wrangler.jsonc` var. `env.ts` deliberately does **not**
@@ -345,6 +323,10 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   fetch-cache key set (`getFreshFetchKeys`) are each resolved once per run. Asked per item, the cache check
   alone was 2 round trips x every song — roughly 1,264 on the full band list, paid in full even on a run
   with nothing to do. If you add a per-item lookup, hoist it.
+- **The embed queue drains daily, separately from the harvest.** `refresh` embeds at most 2,000 lines, and
+  for months the harvest outran that: 40k pop-punk lines sat in D1 with no vector, usable for original posts
+  but unmatchable in replies, with every run green. The daily `embed` cron takes up to 10,000 and reports
+  `remaining`, which should be 0; `cf.sh embed` drains it on demand.
 - **D1 writes in loops go through `env.DB.batch()`.** A corpus build inserts thousands of lines; one statement
   per round trip does not fit a cron invocation. D1 caps bound parameters at 100 per statement, so prefer
   `batch()` over multi-row `VALUES`, and `json_each(?)` over an `IN (?,?,...)` list.
@@ -396,9 +378,9 @@ it and sees the same mentions. Both runs then race
 on `isHandled`, and KV is eventually consistent, so the loser can read a stale miss and
 answer a mention that was already answered — publicly.
 
-A poll's duration is roughly `mentions x (embed + vectorize + rerank + LLM pick +
-reply)`, and the loop is deliberately serial (see the trade-offs section), so the LLM
-call dominates at a few seconds each. Ten mentions is plausibly a minute.
+A poll's duration is roughly `mentions x (embed + vectorize + decision model +
+reply)`, and the loop is deliberately serial (see the trade-offs section), so it
+adds up with the number of mentions.
 
 Note what does *not* help: marking mentions handled inside the loop instead of
 batching at the end. `marks.push(markHandled(...))` already **calls** `markHandled`
@@ -423,7 +405,7 @@ made without asking.
   side-effect-free is the right shape ("nothing is committed" as a property of the state layer, not a habit
   at each write) but it changes what idempotency means for the poller — decide before doing it.
 - **The reply loop is serialized.** `handleMentions` hoists and batches everything around the loop, but
-  awaits `replyToPost` one mention at a time, each costing an embed + Vectorize query + rerank + LLM call +
+  awaits `replyToPost` one mention at a time, each costing an embed + Vectorize query + decision-model call +
   D1 + a Bluesky write. `listMentions` pulls up to 50. A bounded pool (~4) would cut the wall clock a lot;
   it was left alone because Bluesky write rate limits, not CPU, are the real ceiling and exceeding them is
   worse than being slow.

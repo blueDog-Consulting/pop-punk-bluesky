@@ -547,12 +547,12 @@ $('settings').addEventListener('submit', (ev) => {
  * line being used because nothing usable came back.
  *
  * Worth a tile because a fallback reply reads perfectly fine — you cannot tell from
- * the post that the pick stage did nothing, so without this the LLM could be dead
+ * the post that the pick stage did nothing, so without this the model could be dead
  * and the only symptom would be slightly worse replies.
  */
 function pickHealth(s: Summary): string {
-  if (s.replies === 0) return "—";
-  return `${Math.round(((s.replies - s.fallbackPicks) / s.replies) * 100)}%`;
+  if (s.modelReplies === 0) return "—";
+  return `${Math.round(((s.modelReplies - s.fallbackPicks) / s.modelReplies) * 100)}%`;
 }
 
 /**
@@ -604,7 +604,7 @@ function overview(d: DashboardData): string {
       ${stat("Waiting for a rating", unrated.toLocaleString(), unrated > 0 ? '<a href="/dashboard?vote=0#posts">Rate them</a>' : "All rated")}
       ${stat("Approval", rated === 0 ? "—" : `${Math.round((s.upvotes / rated) * 100)}%`, `${s.upvotes.toLocaleString()} up, ${s.downvotes.toLocaleString()} down`)}
       ${stat("Runs, last 24 hours", s.runs24h.toLocaleString(), s.failures24h > 0 ? `<span class="down">${failures}</span>` : "None failed")}
-      ${stat("LLM picks", pickHealth(s), "of replies chosen by the model")}
+      ${stat("Model picks", pickHealth(s), "of replies chosen by the current model")}
       ${stat("Average rerank score", fmtScore(s.avgRerank))}
       ${stat("Lyric lines", d.corpus.lines.toLocaleString(), pct === null ? "Corpus is empty" : `${pct}% passage-ready`)}
     </dl>
@@ -612,9 +612,8 @@ function overview(d: DashboardData): string {
       <summary>What these numbers mean</summary>
       <dl class="facts">
         <dt>Approval</dt><dd>Upvotes as a share of everything you have rated.</dd>
-        <dt>LLM picks</dt><dd>Replies where the model chose the line, rather than falling back to the
-          reranker's top. Replies recorded before 2026-07 read low: a successful structured pick was
-          mislabelled as a fallback, and the old rows cannot be told apart after the fact.</dd>
+        <dt>Model picks</dt><dd>Replies where the model chose the line, rather than falling back to the
+          reranker's top. Only replies made with the current model count.</dd>
         <dt>Rerank score</dt><dd>How well the quoted line fits the post, from 0 to 1.</dd>
         <dt>Passage-ready</dt><dd>Lines with a stored position, so they can be quoted along with their neighbors.</dd>
       </dl>

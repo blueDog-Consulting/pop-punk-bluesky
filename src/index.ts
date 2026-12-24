@@ -2,7 +2,7 @@ import { botHandle, isDryRun, nowSeconds, type Env } from "./env";
 import { handleMentions, replyToPost } from "./replies";
 import { publishOriginal } from "./originalPost";
 import { backfillPositions, buildCorpus, embedPending } from "./lyrics/corpus";
-import { countLyricLines, markHandled } from "./state";
+import { countLyricLines, countUnembeddedLines, markHandled } from "./state";
 import { bskyUrl, resolvePostTarget } from "./bluesky";
 import { loadSettings } from "./settings";
 import {
@@ -70,7 +70,16 @@ const ACTIONS = {
         force: url.searchParams.get("force") === "1",
       }),
   },
-  embed: { run: async (env) => ({ embedded: await embedPending(env) }) },
+  // Daily, on its own schedule, because the weekly refresh can harvest more lines
+  // than its single 2,000-line pass embeds: the leftovers piled up to 40k lines that
+  // no reply could ever match. An empty queue costs two small D1 queries.
+  embed: {
+    crons: ["0 5 * * *"],
+    run: async (env, url) => ({
+      embedded: await embedPending(env, 100, intParam(url, "limit") ?? 10_000),
+      remaining: await countUnembeddedLines(env),
+    }),
+  },
   // Repairs lines harvested before positions existed; re-run while remainingSongs > 0.
   "backfill-positions": {
     run: (env, url) => backfillPositions(env, nowSeconds(), { limit: intParam(url, "limit") }),

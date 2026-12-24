@@ -14,7 +14,6 @@ export interface Env {
   AI_EMBED_MODEL: string;
   AI_RERANK_MODEL: string;
   MATCH_TOP_K: string;
-  RERANK_TOP_N: string;
   SNIPPET_MAX_CHARS: string;
   PASSAGE_MAX_LINES: string;
   LINE_MAX_CHARS: string;
@@ -37,7 +36,7 @@ export const botHandle = (env: Env): string => env.BLUESKY_HANDLE.replace(/^@/, 
 /** Current time in unix seconds — the unit every stored timestamp uses. */
 export const nowSeconds = (): number => Math.floor(Date.now() / 1000);
 
-// NOTE: the tunable values (MATCH_TOP_K, RERANK_TOP_N, SNIPPET_MAX_CHARS,
+// NOTE: the tunable values (MATCH_TOP_K, SNIPPET_MAX_CHARS,
 // PASSAGE_MAX_LINES, LINE_MAX_CHARS) are deliberately NOT exported as accessors
 // here. They are dashboard-editable, so reading the raw var would bypass the KV
 // override. Go through `loadSettings(env)` in ./settings, which owns parsing them.
