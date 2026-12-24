@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { esc, timeAgo, renderDashboard, pageHref } from "./dashboard";
+import { esc, timeAgo, formatStats, renderDashboard, pageHref } from "./dashboard";
 import type { PostRow, RunRow, Summary } from "./analytics";
 
 describe("esc", () => {
@@ -112,9 +112,10 @@ describe("renderDashboard", () => {
     // A pos-less line is quoted alone no matter how the tuning is set, and the
     // reply gives no hint why — so the dashboard has to say it.
     const partial = render({ corpus: { lines: 1000, positioned: 250 } });
-    expect(partial).toContain("25% passage-ready");
+    expect(partial).toContain("Only 25% of lyric lines are passage-ready");
     expect(partial).toContain("cf.sh backfill");
-    expect(render()).toContain(">passage-ready<"); // fully positioned: no percentage
+    expect(render()).toContain("100% passage-ready");
+    expect(render()).not.toContain("cf.sh backfill"); // nothing to fix, so no warning
   });
 
   it("shows what share of replies the model actually picked", () => {
@@ -147,21 +148,24 @@ describe("renderDashboard", () => {
 
   it("marks the current vote state on the buttons", () => {
     const up = render({ posts: [post({ vote: 1 })] });
-    expect(up).toMatch(/data-vote="1"\s+class="on-up"/);
-    expect(up).not.toMatch(/data-vote="-1"\s+class="on-down"/);
+    expect(up).toContain('data-vote="1" aria-pressed="true"');
+    expect(up).toContain('data-vote="-1" aria-pressed="false"');
 
     const down = render({ posts: [post({ vote: -1 })] });
-    expect(down).toMatch(/data-vote="-1"\s+class="on-down"/);
-    expect(down).not.toMatch(/data-vote="1"\s+class="on-up"/);
+    expect(down).toContain('data-vote="-1" aria-pressed="true"');
+    expect(down).toContain('data-vote="1" aria-pressed="false"');
 
-    // Unrated: both buttons render with an empty class.
+    // Unrated: neither button is pressed.
     const unrated = render({ posts: [post({ vote: 0 })] });
-    expect(unrated).toMatch(/data-vote="1"\s+class=""/);
-    expect(unrated).toMatch(/data-vote="-1"\s+class=""/);
+    expect(unrated).toContain('data-vote="1" aria-pressed="false"');
+    expect(unrated).toContain('data-vote="-1" aria-pressed="false"');
   });
 
   it("flags overridden tuning values", () => {
-    expect(render()).toContain("(modified)");
+    // The marker is always in the markup so saving can toggle it; `hidden` is the flag.
+    const html = render();
+    expect(html).toMatch(/for="rerankTopN">[^<]*<span class="mod">\(modified\)/);
+    expect(html).toMatch(/for="matchTopK">[^<]*<span class="mod" hidden>\(modified\)/);
   });
 
   it("renders current tuning values into the form", () => {
@@ -199,7 +203,8 @@ describe("renderDashboard", () => {
     expect(html).toMatch(/name="runKind"[\s\S]*?<option value="poll" selected/);
     expect(html).toMatch(/name="run"[\s\S]*?<option value="failed" selected/);
     expect(html).toContain('<input type="hidden" name="q" value="summer">');
-    expect(html).toContain(">clear<");
+    expect(html).toContain(">Clear run filters<");
+    expect(html).toContain('href="/dashboard?q=summer#runs"');
   });
 
   it("offers only job kinds that actually have runs", () => {
@@ -215,7 +220,7 @@ describe("renderDashboard", () => {
   });
 
   it("marks dry-run rows", () => {
-    expect(render({ posts: [post({ dry_run: 1, uri: null })] })).toContain(">dry<");
+    expect(render({ posts: [post({ dry_run: 1, uri: null })] })).toContain(">dry run<");
   });
 
   it("distinguishes an empty corpus from an empty filter result", () => {
@@ -239,13 +244,73 @@ describe("reply-to panel", () => {
     // documented way to ask for a deliberate repeat.
     const html = render();
     expect(html).toContain('id="reply-force"');
-    expect(html).toContain("reply again");
+    expect(html).toContain("Reply again");
     expect(html).toContain("already replied to this post");
   });
 
   it("warns that a live reply is real, and that a dry run is not", () => {
     expect(render({ dryRun: false })).toContain("will publish a real reply");
     expect(render({ dryRun: true })).toContain("without publishing it");
+  });
+});
+
+describe("accessibility", () => {
+  const html = render({
+    posts: [post(), post({ id: 2, kind: "original", reply_to_handle: null, reply_to_uri: null })],
+    runs: [run, { ...run, id: 2, ok: 0, stats: null, error: "boom" }],
+  });
+
+  it("labels every form control", () => {
+    const labelled = new Set([...html.matchAll(/<label for="([^"]+)"/g)].map((m) => m[1]));
+    const controls = [...html.matchAll(/<(?:input|select)\b[^>]*>/g)]
+      .map((m) => m[0])
+      .filter((tag) => !tag.includes('type="hidden"'));
+    expect(controls.length).toBeGreaterThan(8);
+    for (const tag of controls) {
+      const id = /\bid="([^"]+)"/.exec(tag)?.[1];
+      // The one checkbox is wrapped by its label instead of pointed at.
+      if (id !== "reply-force") expect(labelled, tag).toContain(id);
+    }
+  });
+
+  it("gives each post's vote buttons their own name", () => {
+    expect(html).toContain('👍 Upvote<span class="vh"> reply 1</span>');
+    expect(html).toContain('👍 Upvote<span class="vh"> post 2</span>');
+  });
+
+  it("points every section link at a section that exists", () => {
+    const targets = [...html.matchAll(/<a[^>]* href="#([^"]+)"/g)].map((m) => m[1]);
+    expect(targets).toContain("posts");
+    for (const id of targets) expect(html).toContain(`id="${id}"`);
+  });
+
+  it("says a run's outcome in words, and links failures from the overview", () => {
+    expect(html).toContain("✓ OK");
+    expect(html).toContain("✕ Failed");
+    expect(html).toContain('href="/dashboard?run=failed#runs"');
+    expect(render({ summary: { ...summary, failures24h: 0 } })).not.toContain("See failed runs");
+  });
+
+  it("carries the run filter through the posts form and pager", () => {
+    const filtered = render({
+      runFilter: { kind: "poll" },
+      page: { current: 1, size: 25, total: 60 },
+    });
+    expect(filtered).toContain('<input type="hidden" name="runKind" value="poll">');
+    expect(filtered).toContain('href="/dashboard?runKind=poll&amp;page=2#posts"');
+  });
+});
+
+describe("formatStats", () => {
+  it("turns a run's JSON stats into a readable line", () => {
+    expect(formatStats('{"scanned":3,"alreadyHandled":2}')).toBe("scanned 3 · already handled 2");
+    expect(formatStats('{"by":{"a":1}}')).toBe('by {"a":1}');
+  });
+
+  it("shows anything else as it was stored", () => {
+    expect(formatStats("not json")).toBe("not json");
+    expect(formatStats("null")).toBe("null");
+    expect(formatStats(null)).toBe("");
   });
 });
 
@@ -275,10 +340,10 @@ describe("pagination controls", () => {
   it("hides the pager when there are no rows", () => {
     // Scoped to the rendered element — ".pager" also appears in the stylesheet.
     expect(render({ posts: [], page: { current: 1, size: 25, total: 0 } })).not.toContain(
-      '<div class="pager">',
+      '<nav class="pager"',
     );
     expect(render({ posts: many, page: { current: 1, size: 25, total: 60 } })).toContain(
-      '<div class="pager">',
+      '<nav class="pager"',
     );
   });
 
@@ -292,14 +357,14 @@ describe("pagination controls", () => {
     const html = render({ posts: many, page: { current: 1, size: 25, total: 120 } });
     expect(html).toMatch(/<span class="pg disabled">‹ Prev<\/span>/);
     expect(html).toMatch(/<span class="pg disabled">« First<\/span>/);
-    expect(html).toContain('href="/dashboard?page=2"');
+    expect(html).toContain('href="/dashboard?page=2#posts"');
   });
 
   it("disables Next/Last on the final page and links Prev", () => {
     const html = render({ posts: many, page: { current: 5, size: 25, total: 120 } });
     expect(html).toMatch(/<span class="pg disabled">Next ›<\/span>/);
     expect(html).toMatch(/<span class="pg disabled">Last »<\/span>/);
-    expect(html).toContain('href="/dashboard?page=4"');
+    expect(html).toContain('href="/dashboard?page=4#posts"');
   });
 
   it("carries filters into pager links", () => {
@@ -314,6 +379,6 @@ describe("pagination controls", () => {
   it("clamps the last-page link to the real page count", () => {
     const html = render({ posts: many, page: { current: 1, size: 25, total: 51 } });
     expect(html).toContain("Page 1 / 3");
-    expect(html).toContain('href="/dashboard?page=3"');
+    expect(html).toContain('href="/dashboard?page=3#posts"');
   });
 });
