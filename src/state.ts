@@ -4,7 +4,6 @@ import { DOWNVOTED_LINE_IDS_SQL } from "./analytics";
 // ---- KV-backed state ---------------------------------------------------------
 
 const K_SESSION = "bsky:session";
-const K_CURSOR = "bsky:notif_cursor";
 
 /**
  * How long a dedupe flag lives. Shared by reply-dedupe and original-post
@@ -30,14 +29,6 @@ export async function saveSession(env: Env, s: StoredSession): Promise<void> {
 
 export async function clearSession(env: Env): Promise<void> {
   await env.STATE.delete(K_SESSION);
-}
-
-export async function getNotifCursor(env: Env): Promise<string | undefined> {
-  return (await env.STATE.get(K_CURSOR)) ?? undefined;
-}
-
-export async function setNotifCursor(env: Env, cursor: string): Promise<void> {
-  await env.STATE.put(K_CURSOR, cursor);
 }
 
 /** A namespaced set of expiring KV flags — one shape for both dedupe uses. */

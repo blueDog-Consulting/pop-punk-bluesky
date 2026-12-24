@@ -2,7 +2,7 @@ import { botHandle, isDryRun, nowSeconds, type Env } from "./env";
 import { handleMentions, replyToPost } from "./replies";
 import { publishOriginal } from "./originalPost";
 import { backfillPositions, buildCorpus, embedPending } from "./lyrics/corpus";
-import { countLyricLines } from "./state";
+import { countLyricLines, markHandled } from "./state";
 import { bskyUrl, resolvePostTarget } from "./bluesky";
 import { loadSettings } from "./settings";
 import {
@@ -263,6 +263,12 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
       const outcome = await replyToPost(env, post, settings, exclude, botHandle(env), {
         force: body?.force === true,
       });
+      // The poller re-reads the last day of mentions, so tell it this one is done.
+      // Best-effort: the reply is already public, so failing here must not read as
+      // "try again".
+      if (outcome.replied && !isDryRun(env)) {
+        await markHandled(env, post.uri).catch((err) => console.error("markHandled failed", post.uri, err));
+      }
       return json({
         ok: true,
         dryRun: isDryRun(env),

@@ -241,33 +241,71 @@ export interface MentionNotification {
   parent: StrongRef;
 }
 
-/**
- * List notifications since the given cursor and return only actionable
- * mention/reply items (with their text and reply refs resolved).
- */
-export async function listMentions(
-  env: Env,
-  cursor?: string,
-): Promise<{ mentions: MentionNotification[]; cursor?: string }> {
-  const agent = await getAgent(env);
-  const res = await agent.listNotifications({ limit: 50, cursor });
-  const mentions: MentionNotification[] = [];
+/** The part of a `listNotifications` page this module reads. */
+export interface NotificationPage {
+  notifications: Array<{
+    uri: string;
+    cid: string;
+    reason: string;
+    author: { handle: string; did: string };
+    record: unknown;
+    indexedAt: string;
+  }>;
+  cursor?: string;
+}
 
-  for (const n of res.data.notifications) {
-    if (n.reason !== "mention" && n.reason !== "reply") continue;
-    const record = n.record as { text?: string; reply?: { root?: StrongRef } };
-    const self: StrongRef = { uri: n.uri, cid: n.cid };
-    mentions.push({
-      uri: n.uri,
-      cid: n.cid,
-      reason: n.reason,
-      authorHandle: n.author.handle,
-      authorDid: n.author.did,
-      text: record.text ?? "",
-      root: record.reply?.root ?? self,
-      parent: self,
-    });
+// Bounds one poll's Bluesky calls. 500 notifications inside the window is far beyond
+// what these bots see; hitting it is logged rather than silently dropped.
+const MAX_NOTIFICATION_PAGES = 5;
+
+/**
+ * Collect the mentions and replies indexed at or after `since` (ms), newest first.
+ *
+ * Always starts from the newest page. Bluesky's cursor pages *backwards*, towards
+ * older notifications, so it is only valid within one call: saving it and starting
+ * the next poll from it made the bot blind to everything newer, for months, while
+ * every poll still reported success.
+ */
+export async function collectMentions(
+  fetchPage: (cursor?: string) => Promise<NotificationPage>,
+  since: number,
+): Promise<MentionNotification[]> {
+  const mentions: MentionNotification[] = [];
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_NOTIFICATION_PAGES; page++) {
+    const { notifications, cursor: older } = await fetchPage(cursor);
+
+    for (const n of notifications) {
+      if (Date.parse(n.indexedAt) < since) return mentions; // the rest are older still
+      if (n.reason !== "mention" && n.reason !== "reply") continue;
+      const record = n.record as { text?: string; reply?: { root?: StrongRef } };
+      const self: StrongRef = { uri: n.uri, cid: n.cid };
+      mentions.push({
+        uri: n.uri,
+        cid: n.cid,
+        reason: n.reason,
+        authorHandle: n.author.handle,
+        authorDid: n.author.did,
+        text: record.text ?? "",
+        root: record.reply?.root ?? self,
+        parent: self,
+      });
+    }
+
+    if (!older || notifications.length === 0) return mentions;
+    cursor = older;
   }
 
-  return { mentions, cursor: res.data.cursor };
+  console.warn("listMentions: page limit reached, older mentions in the window were not read");
+  return mentions;
+}
+
+/** Mentions and replies the bot received at or after `since` (ms), newest first. */
+export async function listMentions(env: Env, since: number): Promise<MentionNotification[]> {
+  const agent = await getAgent(env);
+  return collectMentions(
+    async (cursor) => (await agent.listNotifications({ limit: 100, cursor })).data,
+    since,
+  );
 }
