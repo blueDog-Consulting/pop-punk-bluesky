@@ -20,6 +20,9 @@ flowchart LR
 [docs/architecture.md](docs/architecture.md) has the full set of diagrams: every flow, the data model, who can
 reach which route, and how a change goes live.
 
+**Want your own?** [docs/make-your-own.md](docs/make-your-own.md) goes from cloning this repo to a live bot with a
+different genre and account, step by step.
+
 - **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings, `@cf/cloudflare/clef-flash` to choose the
   best-fitting line, and `@cf/baai/bge-reranker-base` as the backup order if it can't.
 
@@ -180,6 +183,7 @@ src/state.ts          KV + D1 helpers
 data/bands.json       Curated 2000s pop-punk band list (metadata only — no lyrics)
 schema.sql            D1 schema (fresh databases)
 docs/architecture.md  Diagrams: flows, data model, access, deploys
+docs/make-your-own.md Steps for turning a copy of this repo into another bot
 migrations/           Schema changes for databases that already exist
 ```
 

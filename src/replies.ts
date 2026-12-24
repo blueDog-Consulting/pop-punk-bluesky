@@ -42,7 +42,7 @@ export const MENTION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
  * posts, so two of them in one thread would answer each other forever, in public.
  * The manual reply route can still target them.
  */
-const SIBLING_BOT_DIDS = new Set([
+export const SIBLING_BOT_DIDS = new Set<string>([
   "did:plc:5dpkeci4oeiihjhwvpamh3cq", // pop-punk-bot.bsky.social
   "did:plc:5p6iao2ysk75s2s4mci7hmbw", // grungebot.bsky.social
   "did:plc:dqf6v66ln6vdvinelyajjzpb", // iamjerbot.bsky.social

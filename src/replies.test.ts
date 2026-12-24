@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { isSafeToAnswer, cleanPostText, handleMentions, replyToPost } from "./replies";
+import { isSafeToAnswer, cleanPostText, handleMentions, replyToPost, SIBLING_BOT_DIDS } from "./replies";
 import * as bluesky from "./bluesky";
 import type { Env } from "./env";
 
@@ -179,9 +179,7 @@ describe("which mentions a poll considers", () => {
 
   it("never answers the sibling bots, which would answer back forever", async () => {
     vi.spyOn(bluesky, "listMentions").mockResolvedValue([
-      from("at://pop", "did:plc:5dpkeci4oeiihjhwvpamh3cq"),
-      from("at://grunge", "did:plc:5p6iao2ysk75s2s4mci7hmbw"),
-      from("at://jerbot", "did:plc:dqf6v66ln6vdvinelyajjzpb"),
+      ...[...SIBLING_BOT_DIDS].map((did) => from(`at://${did}`, did)),
       from("at://person", "did:plc:x"),
     ]);
     expect((await handleMentions(env)).scanned).toBe(1);
