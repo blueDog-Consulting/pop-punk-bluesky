@@ -88,10 +88,12 @@ It gives you:
 - **Overview** — totals for posts/replies/originals, 👍/👎 counts and approval rate, average rerank score,
   **LLM picks** (what share of replies the model chose, rather than falling back to the reranker's top
   line — a fallback reply reads fine, so this is the only way to see the pick stage failing), runs and
-  failures in the last 24h, corpus size with a passage-ready badge, and a live/dry-run badge.
+  failures in the last 24h, how many posts are waiting for a rating, and corpus size with its passage-ready
+  share. A warning appears here when runs have failed or part of the corpus isn't passage-ready. The
+  live/dry-run badge is at the top of the page.
 - **Tuning** — every value in the settings `SPEC` (`matchTopK`, `rerankTopN`, `snippetMaxChars`,
   `passageMaxLines`, `lineMaxChars`), stored in KV and overriding `wrangler.jsonc` **without a redeploy**;
-  clear a field to fall back to the deployed default. `lineMaxChars` is the exception — it only affects
+  clear a field to fall back to the deployed default. Saving stores only the fields you changed. `lineMaxChars` is the exception — it only affects
   corpus harvesting, so it does nothing until the corpus is rebuilt.
 - **Recent runs** — every cron firing and manual trigger with duration, status, and per-run stats, so a failed
   poll is visible instead of buried in logs. Filterable by job and by outcome; the job list offers only kinds
@@ -99,8 +101,12 @@ It gives you:
 - **Bands by reception** — which bands' lines actually land, ranked by net votes.
 - **Posts & replies** — every post the bot composed (including dry-run ones), searchable and filterable by
   kind and vote, showing the source line, both match scores, the LLM's stated reason, the post it replied to,
-  and a direct **open ↗** link to the live post on bsky.app. Paginated 25/page, with filters preserved across
+  and a direct **Open reply ↗** / **Open post ↗** link to the live post on bsky.app. Paginated 25/page, with filters preserved across
   pages.
+
+Section links at the top jump between these. On a wide screen the posts list sits beside the other panels; on
+a phone everything stacks into one column. The page follows your light or dark setting and works by keyboard
+alone.
 
 ### Reply to a specific post on demand
 
@@ -251,8 +257,8 @@ never stored before:
 Without `--force` the rebuild is a no-op — the cache records that a song was fetched,
 not how it was parsed. Until it runs, replies quote a single line exactly as before.
 
-**Check it worked.** The dashboard header shows a `passage-ready` badge; below 100%
-it reads e.g. `62% passage-ready`, meaning that share of the corpus still has no
+**Check it worked.** The dashboard's **Lyric lines** tile shows the passage-ready share; below 100%
+it reads e.g. `62% passage-ready` and a warning appears above it, meaning that share of the corpus still has no
 stored position and can only ever be quoted one line at a time. `/health` reports
 the same as `corpus.positioned` / `corpus.lines`.
 
@@ -325,7 +331,7 @@ know whether the bot is healthy.
 
 | Symptom | What it means | Fix |
 | --- | --- | --- |
-| Replies are single lines | Those corpus lines have no stored position, so they can't be grown into a passage. The reply looks identical to one that legitimately had no room. | `./scripts/cf.sh backfill` — check the **passage-ready** badge |
+| Replies are single lines | Those corpus lines have no stored position, so they can't be grown into a passage. The reply looks identical to one that legitimately had no room. | `./scripts/cf.sh backfill` — check the **Lyric lines** tile |
 | `LLM picks` well below 100% | The model isn't returning a usable choice, so replies fall back to the reranker's top line. They still read fine, which is why this needs a number. | Try `AI_TEXT_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast` |
 | Same line for similar posts | Shouldn't happen — recently-used lines are filtered out. If it does, the corpus is small or heavily downvoted. | Widen `matchTopK`, or seed more bands |
 | A run shows failed | `Recent runs` carries the error text | — |
