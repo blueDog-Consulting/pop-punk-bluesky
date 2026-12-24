@@ -10,12 +10,18 @@ leading up to it** — so the reply reads as a passage that lands, not a fragmen
 
 ## How it works
 
+```mermaid
+flowchart LR
+  mention["@mention"] --> embed["Embed the post"] --> vec["Vectorize:<br/>closest lines"] --> pick["Decision model picks,<br/>skipping recent lines"] --> grow["Grow to a passage,<br/>add the credit"] --> reply["Reply"]
+  cron1["Twice a day"] --> random["Random line from<br/>the corpus"] --> grow2["Grow to a passage,<br/>add the credit"] --> post["Original post"]
+  cron2["Weekly"] --> tracks["MusicBrainz<br/>track titles"] --> lyrics["Lyrics APIs"] --> store["D1 + Vectorize"]
 ```
-@mention ─▶ embed post ─▶ Vectorize top-25 ─▶ decision model picks ─▶ skip recently-used
-         ─▶ grow to a passage ─▶ reply w/ credit
-   cron  ─▶ pick a corpus line ─▶ grow to a passage ─▶ original post w/ credit
-   cron  ─▶ build/refresh corpus: MusicBrainz tracks ─▶ lyrics API ─▶ positioned lines ─▶ Vectorize + D1
-```
+
+[docs/architecture.md](docs/architecture.md) has the full set of diagrams: every flow, the data model, who can
+reach which route, and how a change goes live.
+
+**Want your own?** [docs/make-your-own.md](docs/make-your-own.md) goes from cloning this repo to a live bot with a
+different genre and account, step by step.
 
 - **Workers AI** — `@cf/qwen/qwen3-embedding-0.6b` for embeddings, `@cf/cloudflare/clef-flash` to choose the
   best-fitting line, and `@cf/baai/bge-reranker-base` as the backup order if it can't.
@@ -63,22 +69,13 @@ deliberately conservative:
 
 ## Dashboard
 
-Visit `https://<your-worker>.workers.dev/dashboard`. The live Worker sits behind
-[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/), so you sign in
-there and the dashboard opens; a session cookie then covers its buttons. Without Access in front (local dev, or
-a fresh deployment), open `/dashboard?key=<MANUAL_TRIGGER_KEY>` once instead.
+Visit `https://<your-worker>.workers.dev/dashboard`. Open it once with
+`?key=<MANUAL_TRIGGER_KEY>`; a session cookie then covers its buttons.
 
-### Cloudflare Access
-
-Two self-hosted applications, configured in Zero Trust rather than in this repo:
-
-| Application | Covers | Policy |
-| --- | --- | --- |
-| `pop-punk-bluesky admin` | The whole Worker, preview URLs included | Allow: owner's email |
-| `pop-punk-bluesky /run (key-guarded scripts)` | `/run/*` on the production hostname | Bypass: the Worker checks `MANUAL_TRIGGER_KEY` |
-
-The second exists so `./scripts/cf.sh` can call `/run/*` without a browser sign-in. Crons don't go through
-Access. If you add a custom domain, the first application covers it automatically but the second does not.
+For a sign-in page instead of the key, put
+[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) in front of the
+Worker. An Access sign-in then opens `/dashboard` by itself.
+[Lock down the dashboard](docs/make-your-own.md#7-lock-down-the-dashboard) has the steps.
 
 It gives you:
 
@@ -115,8 +112,8 @@ reply path, and for answering a post the bot was never tagged in.
 It honours `DRY_RUN`: with dry run on it composes, records and shows you the reply
 without publishing. The panel says which mode it is in before you click.
 
-Same thing over the API (local dev; the live `/api/*` is behind Access, which
-redirects `curl` to a sign-in page):
+Same thing over the API (if Access covers `/api/*`, it redirects
+`curl` to a sign-in page, so use local dev):
 
 ```bash
 curl -s -X POST "$URL/api/reply-to?key=$KEY" \
@@ -176,12 +173,14 @@ src/lyrics/corpus.ts  Corpus build/refresh (MusicBrainz → lyrics → Vectorize
 src/state.ts          KV + D1 helpers
 data/bands.json       Curated 2000s pop-punk band list (metadata only — no lyrics)
 schema.sql            D1 schema (fresh databases)
-migrations/           ADD COLUMN steps for databases that already exist
+docs/architecture.md  Diagrams: flows, data model, access, deploys
+docs/make-your-own.md Steps for turning a copy of this repo into another bot
+migrations/           Schema changes for databases that already exist
 ```
 
 ## Setup
 
-Requires Node 18+ and a Cloudflare account with Workers AI, Vectorize, D1, and KV.
+Requires Node 22.13 or newer (CI uses 24) and a Cloudflare account with Workers AI, Vectorize, D1, and KV.
 
 Deployment goes through **`./scripts/cf.sh`**, which pins every wrangler command to
 one specific Cloudflare account. If you have several accounts, `wrangler login` is
@@ -294,12 +293,11 @@ cp .dev.vars.example .dev.vars   # fill in your values (git-ignored)
 npm run dev
 ```
 
-Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`; on the live Worker everything
-outside `/run/*` also needs a Cloudflare Access sign-in):
+Manual routes (all require `?key=<MANUAL_TRIGGER_KEY>`):
 
 | Route | Does |
 | --- | --- |
-| `GET /health` | Status + corpus line count + dry-run flag (no key) |
+| `GET /health` | Status + corpus line count + dry-run flag (no key needed) |
 | `GET /dashboard` | Analytics, post list, voting, tuning |
 | `GET /run/build-corpus[&maxBands=&tracksPerBand=&force=1]` | Fetch tracks + lyric lines into D1 |
 | `GET /run/embed[&limit=]` | Embed pending lines into Vectorize (default 10,000); reports how many remain |
@@ -356,7 +354,8 @@ Tune in `wrangler.jsonc` without code changes:
   are not serialized, and a poll that outlives its interval races a second one onto
   the same mentions. Keep the interval longer than a busy poll takes — `*/5` is a
   comfortable floor, every minute is not.
-- **`DRY_RUN`** — `"true"` (default) logs instead of posting.
+- **`DRY_RUN`** — only the exact string `"false"` posts for real, which is what this repo ships. Anything else
+  logs instead.
 - **`AI_TEXT_MODEL` / `AI_EMBED_MODEL` / `AI_RERANK_MODEL`** — Workers AI model ids (keep embed dims in sync
   with the Vectorize index — currently 1024).
 - **`MATCH_TOP_K`** — Vectorize recall width (how many lines the model chooses from).
@@ -366,3 +365,7 @@ Tune in `wrangler.jsonc` without code changes:
   nothing until you re-run `seed --force`.
 
 Add or remove bands in `data/bands.json` (metadata only) and re-run `build-corpus`.
+
+## License
+
+[MIT](LICENSE). It covers this project's code, not the lyrics the bot quotes, which belong to their owners.

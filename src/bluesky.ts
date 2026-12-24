@@ -281,8 +281,8 @@ const MAX_NOTIFICATION_PAGES = 5;
  *
  * Always starts from the newest page. Bluesky's cursor pages *backwards*, towards
  * older notifications, so it is only valid within one call: saving it and starting
- * the next poll from it made the bot blind to everything newer, for months, while
- * every poll still reported success.
+ * the next poll from it makes the bot blind to everything newer, while every
+ * poll still reports success.
  */
 export async function collectMentions(
   fetchPage: (cursor?: string) => Promise<NotificationPage>,

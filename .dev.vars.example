@@ -54,5 +54,5 @@ CLOUDFLARE_ACCOUNT_ID="your-cloudflare-account-id"
 #
 # May also be a 1Password reference, resolved with `op read` at runtime so no
 # token sits on disk:
-#   CLOUDFLARE_API_TOKEN="op://Private/Cloudflare pop-punk/credential"
+#   CLOUDFLARE_API_TOKEN="op://vault/item/field"
 CLOUDFLARE_API_TOKEN="your-cloudflare-api-token"
