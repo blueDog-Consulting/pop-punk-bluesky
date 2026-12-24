@@ -6,7 +6,7 @@ import {
 } from "@atproto/api";
 import type { Env } from "./env";
 import { isDryRun } from "./env";
-import { loadSession, saveSession, clearSession } from "./state";
+import { loadSession, saveSession, clearSession, type StoredSession } from "./state";
 
 const SERVICE = "https://bsky.social";
 
@@ -32,9 +32,8 @@ export const missingSecrets = (env: Partial<Env>): string[] =>
 /**
  * One authenticated agent per Worker invocation.
  *
- * `resumeSession` is a network call to bsky.social and also fires
- * `persistSession`, which writes KV — so calling it per post would cost a KV read,
- * a round trip and a KV write for every reply in a batch. `env` is
+ * Restoring a session costs a KV read and a network call, so doing it per post would
+ * repeat both for every reply in a batch. `env` is
  * invocation-scoped, so a WeakMap keyed on it expires naturally with no risk of
  * leaking tokens across requests. The *promise* is cached so concurrent callers
  * share one in-flight resume.
@@ -51,20 +50,19 @@ function getAgent(env: Env): Promise<AtpAgent> {
 
 async function createAgent(env: Env): Promise<AtpAgent> {
   const cached = await loadSession(env);
-  // What KV already holds, so an unchanged session isn't rewritten. The SDK fires
-  // persistSession on resume as well as on rotation, so writing unconditionally
-  // cost one KV write on *every* poll — pure overhead that scales with how often
-  // the cron runs, and the tighter the schedule the more it matters.
+  // What KV already holds, so an unchanged session isn't rewritten. The SDK can fire
+  // persistSession without new tokens (after a network error, for one), and a write
+  // on *every* poll is pure overhead that scales with how often the cron runs.
   let stored = cached;
 
   const agent = new AtpAgent({
     service: SERVICE,
-    // Sole writer of the cached session: the SDK fires this on login, on resume,
+    // Sole writer of the cached session: the SDK fires this on login
     // and on every token rotation, so no call site needs to save explicitly.
     persistSession: (_evt, sess) => {
       if (!sess) return;
       if (stored?.accessJwt === sess.accessJwt && stored?.refreshJwt === sess.refreshJwt) {
-        return; // resumed with the same tokens — nothing to persist
+        return; // same tokens — nothing to persist
       }
       stored = {
         accessJwt: sess.accessJwt,
@@ -78,7 +76,7 @@ async function createAgent(env: Env): Promise<AtpAgent> {
 
   if (cached) {
     try {
-      await agent.resumeSession({ ...cached, active: true });
+      await restoreSession(agent, cached);
       return agent;
     } catch {
       // Cached tokens no longer valid — drop and log in fresh below.
@@ -105,6 +103,26 @@ async function createAgent(env: Env): Promise<AtpAgent> {
 }
 
 /**
+ * Pick up a saved session without rotating its tokens.
+ *
+ * Not `agent.resumeSession`: since @atproto/api 0.19 that refreshes the tokens
+ * every time, so every poll would write the new pair to KV. `getSession` checks the
+ * saved access token instead, and the SDK still refreshes (and persists) by itself
+ * when that token has expired. Throws when the session can no longer be used.
+ */
+async function restoreSession(agent: AtpAgent, saved: StoredSession): Promise<void> {
+  const manager = agent.sessionManager;
+  manager.session = { ...saved, active: true };
+  const { data } = await agent.com.atproto.server.getSession();
+  if (data.did !== saved.did) throw new Error("saved session belongs to another account");
+
+  // Talk to the account's own server from here on, as the SDK does after a login.
+  const doc = data.didDoc as { service?: Array<{ id: string; serviceEndpoint: unknown }> } | undefined;
+  const pds = doc?.service?.find((s) => s.id.endsWith("#atproto_pds"))?.serviceEndpoint;
+  if (typeof pds === "string") manager.pdsUrl = new URL(pds);
+}
+
+/**
  * Build the post record with detected richtext facets, and enforce the platform
  * length limit here — the single place every outbound record is constructed, in
  * graphemes (what Bluesky actually counts) rather than UTF-16 units.
@@ -116,7 +134,7 @@ async function buildPostRecord(agent: AtpAgent, text: string, reply?: ReplyRef) 
     throw new Error(`post is ${rt.graphemeLength} graphemes, limit is ${POST_MAX_GRAPHEMES}`);
   }
   return {
-    $type: "app.bsky.feed.post",
+    $type: "app.bsky.feed.post" as const,
     text: rt.text,
     facets: rt.facets,
     createdAt: new Date().toISOString(),

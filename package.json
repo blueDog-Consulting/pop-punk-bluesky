@@ -18,7 +18,7 @@
     "tail": "./scripts/cf.sh tail"
   },
   "dependencies": {
-    "@atproto/api": "0.13.35"
+    "@atproto/api": "0.34.3"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5",

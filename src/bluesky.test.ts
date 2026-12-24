@@ -1,10 +1,12 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   bskyUrl,
   collectMentions,
   missingSecrets,
   REQUIRED_SECRETS,
   type NotificationPage,
+  listMentions,
+  reply,
 } from "./bluesky";
 import type { Env } from "./env";
 
@@ -146,5 +148,98 @@ describe("collectMentions", () => {
     expect(await collectMentions(fetchPage, 0)).toHaveLength(5);
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+});
+
+describe("saved Bluesky session", () => {
+  const DID = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+  const POST = `at://${DID}/app.bsky.feed.post/3n5gjex57zs25`;
+  const CID = "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a";
+  const didDoc = {
+    id: DID,
+    service: [
+      { id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.test" },
+    ],
+  };
+  const account = { did: DID, handle: "bot.test", didDoc, emailConfirmed: true, active: true };
+
+  /** A fake Bluesky server plus an env whose KV already holds the "old" tokens. */
+  function setup({ expired = false, revoked = false } = {}) {
+    const calls: Array<{ host: string; method: string; auth: string | null; body: any }> = [];
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const method = url.pathname.replace("/xrpc/", "").split(".").pop()!;
+      const auth = req.headers.get("authorization")?.replace("Bearer ", "") ?? null;
+      const text = await req.text();
+      calls.push({ host: url.host, method, auth, body: text ? JSON.parse(text) : null });
+
+      if (method === "createSession")
+        return json({ ...account, accessJwt: "login-access", refreshJwt: "login-refresh" });
+      if (method === "refreshSession")
+        return revoked
+          ? json({ error: "ExpiredToken", message: "Token has been revoked" }, 400)
+          : json({ ...account, accessJwt: "new-access", refreshJwt: "new-refresh" });
+      if (expired && auth === "old-access")
+        return json({ error: "ExpiredToken", message: "Token has expired" }, 400);
+      if (method === "getSession") return json(account);
+      if (method === "listNotifications") return json({ notifications: [] });
+      if (method === "createRecord") return json({ uri: POST, cid: CID });
+      return json({ error: "MethodNotImplemented" }, 501);
+    });
+
+    const saved = { accessJwt: "old-access", refreshJwt: "old-refresh", did: DID, handle: "bot.test" };
+    const put = vi.fn(async (_key: string, _value: string) => {});
+    const env = {
+      BLUESKY_HANDLE: "bot.test",
+      BLUESKY_APP_PASSWORD: "pw",
+      DRY_RUN: "false",
+      STATE: { get: async () => saved, put, delete: async () => {} },
+    } as unknown as Env;
+    return { env, put, methods: () => calls.map((c) => c.method), calls };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is reused by an idle poll with no token refresh and no KV write", async () => {
+    const { env, put, methods, calls } = setup();
+    await listMentions(env, 0);
+    expect(methods()).toEqual(["getSession", "listNotifications"]);
+    expect(calls[1]).toMatchObject({ host: "pds.test", auth: "old-access" });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("is refreshed and saved once when the access token has expired", async () => {
+    const { env, put, calls } = setup({ expired: true });
+    await listMentions(env, 0);
+    expect(calls.at(-1)).toMatchObject({ method: "listNotifications", auth: "new-access" });
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(put.mock.calls[0][1])).toMatchObject({
+      accessJwt: "new-access",
+      refreshJwt: "new-refresh",
+    });
+  });
+
+  it("falls back to a fresh login when it can no longer be refreshed", async () => {
+    const { env, methods, calls } = setup({ expired: true, revoked: true });
+    await listMentions(env, 0);
+    expect(methods()).toContain("createSession");
+    expect(calls.at(-1)).toMatchObject({ method: "listNotifications", auth: "login-access" });
+  });
+
+  it("sends a reply under the right parent and root", async () => {
+    const { env, calls } = setup();
+    const ref = { root: { uri: POST, cid: CID }, parent: { uri: `${POST}2`, cid: CID } };
+    expect(await reply(env, "hi #tag", ref)).toEqual({ uri: POST, cid: CID });
+    expect(calls.at(-1)!.body).toMatchObject({
+      repo: DID,
+      collection: "app.bsky.feed.post",
+      record: { $type: "app.bsky.feed.post", text: "hi #tag", reply: ref },
+    });
   });
 });
