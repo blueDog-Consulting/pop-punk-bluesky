@@ -235,7 +235,7 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
 - **`pos IS NULL` means "cannot be quoted as a passage", and it is invisible from the reply.** A line
   harvested before positions existed produces a single-line quote no matter how `PASSAGE_MAX_LINES` is set,
   and the output looks identical to a passage that legitimately had no room. The dashboard shows a
-  `% passage-ready` badge for exactly this reason — diagnose "why is it still one line?" there before
+  `% passage-ready` figure for exactly this reason — diagnose "why is it still one line?" there before
   touching `buildPassage`. The fix is `cf.sh backfill`, **not** `seed --force`: seeding picks tracks from
   MusicBrainz, whose result set isn't stable between runs, so it re-fetches an arbitrary subset and may
   never revisit the song you care about. `backfillPositions` asks D1 which songs still have position-less
@@ -299,6 +299,13 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   a schedule, change both. An action may own several (`crons: string[]`) — the original post runs twice a
   day — so adding a firing time does not mean adding a registry entry. A schedule nothing claims records a
   failed run under the kind `unknown-cron`, so the drift is visible on the dashboard rather than only in logs.
+- **`dashboard.ts` is the same file in the pop-punk and grunge repos except its `BOT` constant** (name and
+  accent colors). Keep it that way so a fix can be copied across. Accessibility rules it follows, and that a
+  change should keep: a visible `<label>` on every control; repeated buttons and links carry a `.vh` suffix
+  saying which post they act on; vote state lives in `aria-pressed`; nothing is said by color or a `title`
+  tooltip alone; text is 4.5:1 and control borders 3:1 in both color schemes; no sideways scrolling at 320px;
+  scripts never `disable` or re-render the focused control. Save results go to `#toast-ok` (polite) and
+  failures to `#toast-error` (assertive, stays until dismissed).
 - **`ACTIONS` in `index.ts` is the one registry of what this Worker can be asked to do.** Cron entries carry
   a `cron`; actions taking query params take a `URL`. Both go through `withRun`, so run accounting can't
   drift. `/run/<name>` is validated against the registry **before** `withRun` opens a row — an unchecked
