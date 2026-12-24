@@ -2,7 +2,7 @@ import { botHandle, isDryRun, nowSeconds, type Env } from "./env";
 import { handleMentions, replyToPost } from "./replies";
 import { publishOriginal } from "./originalPost";
 import { backfillPositions, buildCorpus, embedPending } from "./lyrics/corpus";
-import { countLyricLines } from "./state";
+import { countLyricLines, markHandled } from "./state";
 import { bskyUrl, resolvePostTarget } from "./bluesky";
 import { loadSettings } from "./settings";
 import {
@@ -23,7 +23,8 @@ import {
 import { resolveSettings, saveSettings } from "./settings";
 import { renderDashboard } from "./dashboard";
 
-// Session cookie for the dashboard, established by ?key=<MANUAL_TRIGGER_KEY>.
+// Session cookie for the dashboard, issued after a Cloudflare Access sign-in or
+// by ?key=<MANUAL_TRIGGER_KEY>.
 const COOKIE = "ppb_auth";
 const PAGE_SIZE = 25;
 
@@ -119,7 +120,7 @@ export default {
   },
 
   // ---- HTTP entry: dashboard, API, health, guarded manual triggers -----------
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
@@ -136,8 +137,9 @@ export default {
     }
 
     if (url.pathname === "/dashboard") {
-      if (!auth) return unauthorizedPage();
-      return withSession(await dashboard(env, url), auth, env);
+      const signIn = auth ?? accessSignIn(ctx, env);
+      if (!signIn) return unauthorizedPage();
+      return withSession(await dashboard(env, url), signIn, env);
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -263,6 +265,12 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
       const outcome = await replyToPost(env, post, settings, exclude, botHandle(env), {
         force: body?.force === true,
       });
+      // The poller re-reads the last day of mentions, so tell it this one is done.
+      // Best-effort: the reply is already public, so failing here must not read as
+      // "try again".
+      if (outcome.replied && !isDryRun(env)) {
+        await markHandled(env, post.uri).catch((err) => console.error("markHandled failed", post.uri, err));
+      }
       return json({
         ok: true,
         dryRun: isDryRun(env),
@@ -283,7 +291,7 @@ async function api(action: string, request: Request, url: URL, env: Env): Promis
 
 // ---- auth / helpers ----------------------------------------------------------
 
-type Auth = "key" | "cookie";
+type Auth = "key" | "cookie" | "access";
 
 /**
  * How this request authenticated, or null. `?key=` is the handoff; the cookie it
@@ -297,9 +305,22 @@ function authenticate(request: Request, url: URL, env: Env): Auth | null {
   return cookie.split(/;\s*/).some((c) => c === `${COOKIE}=${key}`) ? "cookie" : null;
 }
 
-/** Issue the session cookie for requests that authenticated via ?key=. */
+/**
+ * A Cloudflare Access sign-in stands in for `?key=` on `/dashboard` only, where it
+ * is exchanged for the session cookie. `/run/*` and `/api/*` must not accept it
+ * directly: `/run/post` publishes on a plain GET, and Access's own cookie is not
+ * SameSite=Strict, so a link on another site could trigger it. Ours is Strict.
+ *
+ * `ctx.access` is set by the runtime, not read from a header, so it can't be forged.
+ */
+function accessSignIn(ctx: ExecutionContext, env: Env): Auth | null {
+  if (!env.MANUAL_TRIGGER_KEY) return null; // no secret, no cookie to issue
+  return ctx.access ? "access" : null;
+}
+
+/** Issue the session cookie, unless the request already carried it. */
 function withSession(res: Response, auth: Auth, env: Env): Response {
-  if (auth !== "key") return res;
+  if (auth === "cookie") return res;
   const out = new Response(res.body, res);
   // SameSite=Strict also serves as CSRF protection for the POST endpoints.
   out.headers.append(

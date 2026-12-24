@@ -509,7 +509,7 @@ cmd_seed() {
   call_route "$host/run/build-corpus?key=$key$qs" "build-corpus"
   info "embedding"
   call_route "$host/run/embed?key=$key" "embed"
-  ok "seeded — dashboard: $host/dashboard?key=<your key>"
+  ok "seeded — dashboard: $host/dashboard"
 }
 
 # GET a guarded route, printing the Worker's response body on failure.

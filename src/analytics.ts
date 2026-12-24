@@ -21,7 +21,7 @@ export const DOWNVOTED_LINE_IDS_SQL =
  * structural, so a new write inherits it instead of having to remember a
  * try/catch. `recordPost` is why this matters most: it runs *after* the post is
  * already published, so a D1 hiccup there would throw out of the reply loop,
- * leave the mention unmarked and the cursor unadvanced, and the next poll would
+ * leave the mention unmarked, and the next poll would
  * reply to it a second time — a visible duplicate caused by bookkeeping.
  *
  * `setVote` deliberately does NOT use this: it reports success back to a person

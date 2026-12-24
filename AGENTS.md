@@ -20,7 +20,7 @@ Consequences worth holding onto:
 
 - A bug here is visible to strangers, and a duplicate or repeated reply is the most likely shape it takes.
 - `wrangler.jsonc` `triggers.crons` currently polls every 3 minutes. The bot answers each mention once —
-  idempotency depends on the KV `handled:` flags and the notification cursor, so treat those as load-bearing.
+  idempotency depends on the KV `handled:` flags, so treat those as load-bearing.
 - To make it stop: set `DRY_RUN` to `"true"` and redeploy, or remove the crons in the Cloudflare dashboard
   for an immediate halt with no deploy.
 - Prefer testing through the dashboard's **Reply to a post** panel, but note it publishes for real now.
@@ -60,7 +60,7 @@ Cloudflare bindings (see `wrangler.jsonc` / `src/env.ts`):
 | `AI` | Workers AI — embeddings + best-line selection |
 | `LYRICS_INDEX` | Vectorize — semantic search over lyric lines |
 | `DB` | D1 — bands, songs, lyric_lines, fetch_cache (`schema.sql`) |
-| `STATE` | KV — Bluesky session, notification cursor, dedupe sets |
+| `STATE` | KV — Bluesky session, dedupe sets |
 
 ### Data flow
 
@@ -133,7 +133,7 @@ pathology, slightly cheaper).
 | `src/lyrics/fetch.ts` | LRCLIB + lyrics.ovh clients, `extractLines`, D1-cached |
 | `src/lyrics/corpus.ts` | `buildCorpus`, `backfillPositions`, `embedPending`, `lineId` |
 | `migrations/*.sql` | Schema changes for deployed databases; tracked in a ledger (see its README) |
-| `src/state.ts` | KV session/cursor/dedupe + corpus-table D1 helpers |
+| `src/state.ts` | KV session/dedupe + corpus-table D1 helpers |
 | `data/bands.json` | Curated 2000s pop-punk/emo band list (names only) |
 | `scripts/cf.sh` | Account-pinned wrangler wrapper (provision / schema / migrate / secrets / deploy / seed / backfill) |
 
@@ -213,8 +213,17 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   filters the **shortlist** (a handful of KV reads), not the full recall set (up to 50), and keeps the whole
   shortlist if every line is recent: a repeat beats no reply. Both quote paths now mark what they used.
 - **Idempotency is required.** Overlapping crons and retries must never double-reply or double-post. Use the
-  KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`) and the notification
-  cursor. When adding flows, key new work in KV/D1 similarly.
+  KV dedupe helpers (`isHandled`/`markHandled`, `wasRecentlyPosted`/`markRecentlyPosted`). When adding flows, key
+  new work in KV/D1 similarly.
+- **Never save the notification cursor.** Bluesky's cursor pages *backwards*, to older notifications. The
+  bot used to save it between polls; once an account had more than one page of notifications, every later
+  poll read only old ones, so it missed all new mentions while each run still reported success. Each poll now
+  starts from the newest page and reads back `MENTION_MAX_AGE_MS` (24 hours). Keep that far below the 30-day
+  life of a `handled:` flag, or old mentions get answered twice. An outage longer than the window drops the
+  mentions from before it.
+- **The poller ignores our own sibling bots** (`SIBLING_BOT_DIDS` in `replies.ts`). Each lyric bot answers
+  replies to its posts, so two in one thread would answer each other every poll. Add any new bot's DID to the
+  list in each repo.
 - **Config over code.** Model ids and cron cadences live in `wrangler.jsonc` vars so they change without a code
   edit. Keep the embedding model's dimensions in sync with the Vectorize index (currently 1024).
 - **Tunables live in `settings.ts`'s `SPEC` table.** `matchTopK`, `rerankTopN`, and `snippetMaxChars` are
@@ -267,6 +276,11 @@ Always run `npm test` and `npm run typecheck` before committing; both must pass.
   most for `recordPost`, which runs *after* the post is published: if it threw, the mention would never be
   marked handled and the next poll would reply a second time, so bookkeeping would cause a visible
   duplicate. `setVote` is the deliberate exception — it reports success to a person clicking a button.
+- **Cloudflare Access fronts the whole live Worker, except `/run/*`.** The Access apps live in Zero Trust, not
+  in `wrangler.jsonc`. `/run/*` is bypassed there so `cf.sh` can call it, which makes `MANUAL_TRIGGER_KEY` its
+  only guard: never relax that check on the assumption that Access covers it. In code, `ctx.access` counts only
+  on `/dashboard`, where it is exchanged for the `SameSite=Strict` cookie. Don't accept it on `/run/*` or
+  `/api/*`: `/run/post` publishes on a GET, so a cross-site link could trigger it.
 - **One reply path.** `replyToPost()` is the single compose-and-record chain; the notification poller and the
   manual `/api/reply-to` route both go through it, and `resolvePostTarget()` turns a pasted URL into the same
   `MentionNotification` shape the poller produces. Don't fork a second path for manual replies — the safety
@@ -333,7 +347,8 @@ cheap on purpose — keep them that way.
 replies; the same mentions get answered sooner. Neurons track mention volume, so the
 marginal cost of a tighter schedule is entirely the fixed per-poll overhead.
 
-**One idle poll costs:** 3 KV reads (settings, cursor, session), **0 KV writes**,
+**One idle poll costs:** 1 KV read (session) plus one `handled:` read per mention from
+the last 24 hours, **0 KV writes**,
 2 D1 rows written (`startRun`/`finishRun`), 1 Workers request, 1 Bluesky
 `listNotifications`, and **0 Neurons**.
 
@@ -341,17 +356,16 @@ Those 0 writes are load-bearing and easy to regress. Two writes used to happen o
 every poll however quiet:
 - `persistSession` fires on *resume*, not just rotation, so the session was rewritten
   every time. `createAgent` now compares against what KV already holds.
-- Bluesky returns a cursor on every call, so `setNotifCursor` wrote every poll.
-  `handleMentions` now writes only when it actually moved.
+- The notification cursor was saved on every call. It is no longer saved at all.
 
-Both are pinned by tests in `replies.test.ts`. If you add per-poll state, ask whether
+The idle poll's zero writes are pinned by a test in `replies.test.ts`. If you add per-poll state, ask whether
 it needs writing when nothing changed — the Workers **Free** plan caps KV at
 **1,000 writes/day**, and at a 2-minute cron that is 720 polls, so even one stray
 write per poll consumes 72% of the daily budget on an idle bot.
 
 The failure mode if that cap is hit is genuinely bad, which is why this is worth
-care: `markHandled` throws, so mentions already replied to are never marked, the
-cursor never advances, and the next poll **replies to them again** — publicly.
+care: `markHandled` throws, so mentions already replied to are never marked, and the
+next poll **replies to them again** — publicly.
 
 Rough headroom per cadence (idle, with the writes removed):
 
@@ -364,7 +378,7 @@ Rough headroom per cadence (idle, with the writes removed):
 
 **Resource cost is not what limits the cadence — poll duration is.** Cron invocations
 are not serialized. If a poll outlives its own interval the next one starts alongside
-it, reads the same un-advanced cursor, and sees the same mentions. Both runs then race
+it and sees the same mentions. Both runs then race
 on `isHandled`, and KV is eventually consistent, so the loser can read a stale miss and
 answer a mention that was already answered — publicly.
 
@@ -376,8 +390,8 @@ Note what does *not* help: marking mentions handled inside the loop instead of
 batching at the end. `marks.push(markHandled(...))` already **calls** `markHandled`
 immediately — only the `await` is deferred, so the KV write is in flight either way.
 Awaiting per iteration just adds latency to the loop, making the poll longer and
-overlap *more* likely. Closing the window properly needs the cursor advanced up front
-or a real lock, and a lock costs the per-poll KV write that was just removed.
+overlap *more* likely. Closing the window properly needs a real lock, and a lock
+costs the per-poll KV write that was just removed.
 
 So: keep the interval comfortably longer than a busy poll takes. The deployed value is
 `*/3`, which needs roughly 30+ mentions in one poll before duration approaches the
@@ -389,8 +403,8 @@ interval. `* * * * *` has no such margin. Watch poll durations in the dashboard'
 Flagged so they read as decisions rather than oversights. Each is a behaviour change, so none should be
 made without asking.
 
-- **A dry run still writes state.** `DRY_RUN` gates the network send in `publish()`, but `markHandled`,
-  `markRecentlyPosted` and the notification cursor all still commit. So a dry run is not repeatable, and
+- **A dry run still writes state.** `DRY_RUN` gates the network send in `publish()`, but `markHandled`
+  and `markRecentlyPosted` still commit. So a dry run is not repeatable, and
   `/run/post` under `DRY_RUN` retires a line for 30 days without ever posting it. Making dry runs
   side-effect-free is the right shape ("nothing is committed" as a property of the state layer, not a habit
   at each write) but it changes what idempotency means for the poller — decide before doing it.
